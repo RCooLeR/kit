@@ -45,11 +45,11 @@ func TestBoundedExchange(t *testing.T) {
 		if httptrace.ContextClientTrace(r.Context()) == nil {
 			t.Error("trace was lost")
 		}
-		return response(202, "accepted"), nil
+		return response(http.StatusAccepted, "accepted"), nil
 	})))
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{})
 	result, err := c.Do(ctx, httpclient.Request{Method: "POST", URL: "https://example.test/send", Body: []byte("message")})
-	if err != nil || result.StatusCode != 202 || string(result.Body) != "accepted" || calls != 1 {
+	if err != nil || result.StatusCode != http.StatusAccepted || string(result.Body) != "accepted" || calls != 1 {
 		t.Fatalf("result %#v, calls %d, error %v", result, calls, err)
 	}
 	_, err = c.Do(ctx, httpclient.Request{Method: "POST", URL: "https://example.test/send", Body: []byte("too-large")})
@@ -59,9 +59,11 @@ func TestBoundedExchange(t *testing.T) {
 }
 
 func TestResponseLimitAndRedactedFailure(t *testing.T) {
-	opts := options(roundTripFunc(func(*http.Request) (*http.Response, error) { return response(503, "123456789"), nil }))
+	opts := options(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return response(http.StatusServiceUnavailable, "123456789"), nil
+	}))
 	got, err := client(t, opts).Do(t.Context(), httpclient.Request{Method: "GET", URL: "https://example.test/secret"})
-	if got.StatusCode != 503 || got.Body != nil || !errors.Is(err, httpclient.ErrResponseTooLarge) {
+	if got.StatusCode != http.StatusServiceUnavailable || got.Body != nil || !errors.Is(err, httpclient.ErrResponseTooLarge) {
 		t.Fatalf("limit %#v %v", got, err)
 	}
 	opts.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("private transport detail") })
@@ -83,15 +85,15 @@ func TestRedirectPolicy(t *testing.T) {
 	opts := options(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.URL.Path == "/start" {
-			resp := response(302, "redirect")
+			resp := response(http.StatusFound, "redirect")
 			resp.Header.Set("Location", "/end")
 			return resp, nil
 		}
-		return response(200, "done"), nil
+		return response(http.StatusOK, "done"), nil
 	}))
 	input := httpclient.Request{Method: "GET", URL: "https://example.test/start"}
 	got, err := client(t, opts).Do(t.Context(), input)
-	if err != nil || got.StatusCode != 302 || calls != 1 {
+	if err != nil || got.StatusCode != http.StatusFound || calls != 1 {
 		t.Fatalf("default redirect %#v %v calls %d", got, err, calls)
 	}
 	opts.MaxRedirects = 1
@@ -100,12 +102,12 @@ func TestRedirectPolicy(t *testing.T) {
 		return len(previous) == 1
 	}
 	got, err = client(t, opts).Do(t.Context(), input)
-	if err != nil || got.StatusCode != 200 || calls != 3 {
+	if err != nil || got.StatusCode != http.StatusOK || calls != 3 {
 		t.Fatalf("allowed redirect %#v %v calls %d", got, err, calls)
 	}
 	opts.Destination = func(u *url.URL) bool { return u.Path != "/end" }
 	got, err = client(t, opts).Do(t.Context(), input)
-	if err != nil || got.StatusCode != 302 || calls != 4 {
+	if err != nil || got.StatusCode != http.StatusFound || calls != 4 {
 		t.Fatalf("blocked redirect %#v %v calls %d", got, err, calls)
 	}
 }
@@ -145,7 +147,7 @@ func TestCrossOriginRedirectDoesNotSendCredentials(t *testing.T) {
 		if calls > 1 {
 			t.Error("credentials could reach another origin")
 		}
-		resp := response(302, "redirect")
+		resp := response(http.StatusFound, "redirect")
 		resp.Header.Set("Location", "https://sub.example.test/end")
 		return resp, nil
 	}))
@@ -153,7 +155,7 @@ func TestCrossOriginRedirectDoesNotSendCredentials(t *testing.T) {
 	opts.MaxRedirects = 2
 	opts.Redirect = func(string, *url.URL, []*url.URL) bool { return true }
 	got, err := client(t, opts).Do(t.Context(), httpclient.Request{Method: "GET", URL: "https://example.test/start", Header: http.Header{"Authorization": {"Bearer secret"}}})
-	if err != nil || got.StatusCode != 302 || calls != 1 {
+	if err != nil || got.StatusCode != http.StatusFound || calls != 1 {
 		t.Fatalf("cross-origin redirect: %#v, %v, calls %d", got, err, calls)
 	}
 }
@@ -165,10 +167,10 @@ func (errorBody) Close() error             { return nil }
 
 func TestReadFailureKeepsStatusAndRedactsDetail(t *testing.T) {
 	opts := options(roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 202, Header: make(http.Header), Body: errorBody{}}, nil
+		return &http.Response{StatusCode: http.StatusAccepted, Header: make(http.Header), Body: errorBody{}}, nil
 	}))
 	got, err := client(t, opts).Do(t.Context(), httpclient.Request{Method: "POST", URL: "https://example.test/send", Body: []byte("data")})
-	if got.StatusCode != 202 || !errors.Is(err, httpclient.ErrRead) || strings.Contains(err.Error(), "private") {
+	if got.StatusCode != http.StatusAccepted || !errors.Is(err, httpclient.ErrRead) || strings.Contains(err.Error(), "private") {
 		t.Fatalf("read failure: %#v, %v", got, err)
 	}
 }
@@ -176,10 +178,10 @@ func TestReadFailureKeepsStatusAndRedactsDetail(t *testing.T) {
 func TestResponseHeadersAreCloned(t *testing.T) {
 	original := http.Header{"Retry-After": {"60"}, "X-Request-Id": {"request-1"}}
 	opts := options(roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 429, Header: original, Body: io.NopCloser(strings.NewReader("later"))}, nil
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: original, Body: io.NopCloser(strings.NewReader("later"))}, nil
 	}))
 	got, err := client(t, opts).Do(t.Context(), httpclient.Request{Method: "POST", URL: "https://example.test/send"})
-	if err != nil || got.StatusCode != 429 || got.Header.Get("Retry-After") != "60" || got.Header.Get("X-Request-Id") != "request-1" {
+	if err != nil || got.StatusCode != http.StatusTooManyRequests || got.Header.Get("Retry-After") != "60" || got.Header.Get("X-Request-Id") != "request-1" {
 		t.Fatalf("response: %#v, %v", got, err)
 	}
 	got.Header["Retry-After"][0] = "10"
@@ -203,10 +205,10 @@ func TestResponseHeadersSurviveBodyFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := options(roundTripFunc(func(*http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"60"}}, Body: tc.body}, nil
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"60"}}, Body: tc.body}, nil
 			}))
 			got, err := client(t, opts).Do(t.Context(), httpclient.Request{Method: "GET", URL: "https://example.test/"})
-			if got.StatusCode != 429 || got.Header.Get("Retry-After") != "60" || !errors.Is(err, tc.want) {
+			if got.StatusCode != http.StatusTooManyRequests || got.Header.Get("Retry-After") != "60" || !errors.Is(err, tc.want) {
 				t.Fatalf("response: %#v, %v", got, err)
 			}
 		})

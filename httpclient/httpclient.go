@@ -16,7 +16,9 @@ import (
 	"time"
 )
 
+// Error categories never include request, response or transport details.
 var (
+	// ErrConfiguration indicates invalid client bounds or policy.
 	ErrConfiguration    = errors.New("invalid HTTP client configuration")
 	ErrRequest          = errors.New("invalid HTTP request")
 	ErrDestination      = errors.New("HTTP destination rejected")
@@ -47,7 +49,9 @@ type Client struct{ options Options }
 // New rejects missing bounds. Redirects are refused by default; an enabled
 // redirect callback also requires a positive hop limit.
 func New(options Options) (*Client, error) {
-	if options.Timeout <= 0 || options.MaxRequestBytes <= 0 || options.MaxResponseBytes <= 0 || options.MaxResponseBytes == int64(^uint64(0)>>1) || options.Destination == nil || options.MaxRedirects < 0 || (options.Redirect != nil && options.MaxRedirects == 0) {
+	if options.Timeout <= 0 || options.MaxRequestBytes <= 0 || options.MaxResponseBytes <= 0 ||
+		options.MaxResponseBytes == int64(^uint64(0)>>1) || options.Destination == nil || options.MaxRedirects < 0 ||
+		(options.Redirect != nil && options.MaxRedirects == 0) {
 		return nil, ErrConfiguration
 	}
 	return &Client{options: options}, nil
