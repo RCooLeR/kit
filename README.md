@@ -29,6 +29,7 @@ Three rules shape the module:
 | `healthcheck/healthcheckcli` | The probe as a `healthcheck` subcommand | urfave/cli v3 |
 | `httpserver` | Server with all four timeouts, graceful shutdown, liveness and readiness handlers | standard library |
 | [`httpclient`](httpclient/README.md) | Bounded outbound HTTP with caller-supplied destination and redirect policy, redacted errors and no retry loop | standard library |
+| [`awsses`](awsses/README.md) | One bounded Amazon SES v2 submission with a durable send boundary | AWS SDK for Go v2 |
 | `jsonhttp` | `WriteJSON`, `WriteError` with the `{"error":{"code","message"}}` envelope | standard library |
 | `retry` | Next backoff delay, jitter, context sleep, `Retry-After` | standard library |
 | `herald` | Client of the Herald notification service: send events, register addresses, set a user's preferences, spool to disk while Herald is unreachable; verify the signed answer callbacks | standard library |

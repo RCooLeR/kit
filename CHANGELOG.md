@@ -7,6 +7,8 @@ may change interfaces; such changes are listed here.
 
 First set of packages, extracted from existing services while building Herald.
 
+- `awsses`: one bounded Amazon SES v2 submission with an explicit durable boundary and conservative uncertain-send outcomes.
+
 - `httpclient`: bounded outbound HTTP with explicit destination and redirect policy, injectable
   transport and redacted errors. The caller owns retry and uncertain-write handling.
 
