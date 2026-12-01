@@ -5,6 +5,8 @@ may change interfaces; such changes are listed here.
 
 ## Unreleased
 
+- `webauth/oauthserver`: bounded pre-registered public-client OAuth request, PKCE, metadata and token-response primitives; consent and durable authorization stay host-owned.
+
 First set of packages, extracted from existing services while building Herald.
 
 - `awsses`: one bounded Amazon SES v2 submission with an explicit durable boundary and conservative uncertain-send outcomes.
