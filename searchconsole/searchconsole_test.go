@@ -90,6 +90,7 @@ func TestInvalidQueriesDoNotSend(t *testing.T) {
 			t.Fatalf("expected query refusal: %v", err)
 		}
 	}
+	//lint:ignore SA1012 Exercise defensive rejection of an invalid caller context.
 	//nolint:staticcheck // Exercise defensive rejection of an invalid caller context.
 	if _, err := c.QueryPage(nil, queryFixture()); !errors.Is(err, ErrQuery) {
 		t.Fatal(err)
