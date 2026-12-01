@@ -33,6 +33,7 @@ Three rules shape the module:
 | [`awsses`](awsses/README.md) | One bounded Amazon SES v2 submission with a durable send boundary | AWS SDK for Go v2 |
 | [`mailgun`](mailgun/README.md) | One bounded Mailgun submission with a durable send boundary | standard library |
 | [`searchconsole`](searchconsole/README.md) | Bounded Google Search Console top-query reports for one authorized page | standard library |
+| [`sendgrid`](sendgrid/README.md) | One bounded SendGrid submission with a durable send boundary | standard library |
 | `jsonhttp` | `WriteJSON`, `WriteError` with the `{"error":{"code","message"}}` envelope | standard library |
 | `retry` | Next backoff delay, jitter, context sleep, `Retry-After` | standard library |
 | `herald` | Client of the Herald notification service: send events, register addresses, set a user's preferences, spool to disk while Herald is unreachable; verify the signed answer callbacks | standard library |
