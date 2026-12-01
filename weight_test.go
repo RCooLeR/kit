@@ -44,6 +44,7 @@ func TestPackagesStaySplitByWeight(t *testing.T) {
 		{pkg: "herald", stdlibOnly: true},
 		{pkg: "hamqtt", stdlibOnly: true},
 		{pkg: "cockpit", stdlibOnly: true},
+		{pkg: "imagevariant", forbidden: []string{zerolog, cli, prometheus, pgx, migrate, paho, oidc, oauth2, "github.com/aws/"}},
 		{pkg: "awsses", forbidden: []string{zerolog, cli, prometheus, pgx, migrate, paho, oidc, oauth2}},
 		{pkg: "webauth", forbidden: []string{zerolog, cli, prometheus, pgx, migrate, paho, oidc, oauth2}},
 		{pkg: "webauth/oidcsso", forbidden: []string{zerolog, cli, prometheus, pgx, migrate, paho}},
