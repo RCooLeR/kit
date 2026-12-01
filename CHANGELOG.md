@@ -7,6 +7,9 @@ may change interfaces; such changes are listed here.
 
 First set of packages, extracted from existing services while building Herald.
 
+- `httpclient`: bounded outbound HTTP with explicit destination and redirect policy, injectable
+  transport and redacted errors. The caller owns retry and uncertain-write handling.
+
 - `webauth/oidcsso` supports OpenID Connect sign-in with S256 PKCE, lazy discovery,
   passive browser sign-in, and optional signed MFA assurance.
 - `webauth/federation`: the browser side of OpenID Connect sign-in. `LoadFile` reads an
