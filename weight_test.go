@@ -42,6 +42,7 @@ func TestPackagesStaySplitByWeight(t *testing.T) {
 		{pkg: "mailgun", stdlibOnly: true},
 		{pkg: "searchconsole", stdlibOnly: true},
 		{pkg: "sendgrid", stdlibOnly: true},
+		{pkg: "measurement", stdlibOnly: true},
 		{pkg: "jsonhttp", stdlibOnly: true},
 		{pkg: "retry", stdlibOnly: true},
 		{pkg: "herald", stdlibOnly: true},
