@@ -69,10 +69,10 @@
     try { fresh = await readConfig(); } finally { starting = false; }
     if (!fresh || fresh.enabled !== true || fresh.policy !== config.policy || fresh.id !== config.id ||
         fresh.scope !== config.scope || fresh.epoch !== config.epoch || read() !== true || !eligible()) return;
-    if (Object.prototype.hasOwnProperty.call(window, "pressproutMeasureLayer")) return;
+    if (Object.prototype.hasOwnProperty.call(window, "rcoolerMeasurementLayer")) return;
     started = true;
-    window.pressproutMeasureLayer = [];
-    queue = function () { window.pressproutMeasureLayer.push(arguments); };
+    window.rcoolerMeasurementLayer = [];
+    queue = function () { window.rcoolerMeasurementLayer.push(arguments); };
     queue("consent", "default", {analytics_storage: "denied", ad_storage: "denied",
       ad_user_data: "denied", ad_personalization: "denied"});
     queue("consent", "update", {analytics_storage: "granted", ad_storage: "denied",
@@ -84,7 +84,7 @@
     queue("event", "page_view", {send_to: config.id, page_location: page, page_referrer: ""});
     const remote = document.createElement("script");
     remote.async = true;
-    remote.src = "https://www.googletagmanager.com/gtag/js?id=" + encodeURIComponent(config.id) + "&l=pressproutMeasureLayer";
+    remote.src = "https://www.googletagmanager.com/gtag/js?id=" + encodeURIComponent(config.id) + "&l=rcoolerMeasurementLayer";
     document.head.append(remote);
     let checking = false;
     window.setInterval(async () => {
@@ -101,13 +101,13 @@
     if (current) return;
     const close = () => { current.remove(); current = null; if (opener && opener.isConnected) opener.focus(); };
     current = document.createElement("section");
-    current.className = "pressprout-measurement-prompt";
+    current.className = "rcooler-measurement-prompt";
     current.setAttribute("role", "region");
     current.setAttribute("aria-label", config.text.title);
     const title = document.createElement("h2"); title.textContent = config.text.title;
     const description = document.createElement("p"); description.textContent = config.text.description;
     const actions = document.createElement("div");
-    actions.className = "pressprout-measurement-actions";
+    actions.className = "rcooler-measurement-actions";
     const accept = button(config.text.accept, () => {
       if (!save(true)) { close(); return; }
       choice = true; close(); start();
@@ -116,7 +116,7 @@
       save(false); choice = false; deny(); close();
       if (started) location.reload();
     });
-    accept.className = reject.className = "pressprout-measurement-action";
+    accept.className = reject.className = "rcooler-measurement-action";
     actions.append(accept, reject);
     current.append(title, description, actions);
     document.body.append(current);
@@ -124,7 +124,7 @@
   }
   function mount() {
     const reopen = button(config.text.settings, () => show(true, reopen));
-    reopen.className = "pressprout-measurement-preferences";
+    reopen.className = "rcooler-measurement-preferences";
     reopen.setAttribute("aria-label", config.text.settings);
     document.body.append(reopen);
     if (choice === null) show(); else if (choice) start();
@@ -155,7 +155,7 @@
           typeof data.epoch !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(data.epoch) ||
           !data.text || !["title", "description", "accept", "reject", "settings"].every(k =>
             typeof data.text[k] === "string" && data.text[k].length > 0 && data.text[k].length <= 512)) { monitoring = false; return; }
-      config = data; key = "pressprout.analytics-consent.v1." + data.scope; choice = read();
+      config = data; key = "rcooler.measurement-consent.v1." + data.scope; choice = read();
       if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount, {once: true}); else mount();
     }).catch(() => { monitoring = false; });
   window.addEventListener("storage", event => {
