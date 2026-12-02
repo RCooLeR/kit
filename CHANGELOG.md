@@ -7,6 +7,7 @@ may change interfaces; such changes are listed here.
 
 - `searchconsole`: bounded, read-only top-query reports for one URL-prefix property page; token and page authority remain host-owned.
 - Add a bounded SendGrid sending adapter with optional private acknowledgement ID.
+- Add an embedded, consent-gated direct GA4 page measurement runtime.
 
 - `webauth/oauthserver`: bounded pre-registered public-client OAuth request, PKCE, metadata and token-response primitives; consent and durable authorization stay host-owned.
 - Add a bounded Mailgun sending adapter with explicit submission outcomes.
