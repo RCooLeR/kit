@@ -13,11 +13,13 @@ import (
 // ErrInvalidGrant covers invalid, expired or already used authorization codes.
 var ErrInvalidGrant = errors.New("invalid authorization grant")
 
-// TokenResult is returned by the host only after atomic code consumption.
+// TokenResult is returned by the host only after atomic code consumption or
+// refresh-token rotation. RefreshToken is optional and needs RefreshTokens.
 type TokenResult struct {
-	AccessToken string
-	ExpiresIn   int64
-	Scopes      []string
+	AccessToken  string
+	RefreshToken string
+	ExpiresIn    int64
+	Scopes       []string
 }
 
 // TokenHandler validates the wire request and never reveals a host error to a client.
@@ -29,6 +31,12 @@ type TokenResult struct {
 // VerifyPKCE(grant's challenge, Verifier) is true. Without that last check PKCE
 // protects nothing. It must consume the code and persist only the token digest in one
 // atomic step.
+//
+// A refresh request reaches exchange with GrantType "refresh_token". exchange must
+// find the grant by DigestSecret(RefreshToken), return ErrInvalidGrant unless it is
+// current, unexpired and was issued to ClientID, keep Scopes within the original
+// grant, and replace the refresh token in the same atomic step. A refresh token
+// presented again after its rotation should end the whole grant.
 func (s *Server) TokenHandler(exchange func(context.Context, TokenRequest) (TokenResult, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -60,9 +68,13 @@ func (s *Server) TokenHandler(exchange func(context.Context, TokenRequest) (Toke
 			fail(http.StatusBadRequest, "invalid_request")
 			return
 		}
-		request, err := s.Token(string(body))
-		if err != nil {
+		request, err := s.TokenContext(r.Context(), string(body))
+		if errors.Is(err, ErrInvalid) {
 			fail(http.StatusBadRequest, "invalid_request")
+			return
+		}
+		if err != nil {
+			fail(http.StatusInternalServerError, "server_error")
 			return
 		}
 		result, err := exchange(r.Context(), request)
@@ -82,16 +94,18 @@ func (s *Server) TokenHandler(exchange func(context.Context, TokenRequest) (Toke
 			}
 			seen[scope] = true
 		}
-		if !validSecret(result.AccessToken) || result.ExpiresIn < 1 || result.ExpiresIn > 900 || len(result.Scopes) == 0 {
+		if !validSecret(result.AccessToken) || result.ExpiresIn < 1 || result.ExpiresIn > 900 || len(result.Scopes) == 0 ||
+			(result.RefreshToken != "" && (!s.refresh || !validSecret(result.RefreshToken) || result.RefreshToken == result.AccessToken)) {
 			fail(http.StatusInternalServerError, "server_error")
 			return
 		}
 		//nolint:gosec // A successful OAuth token response must contain the issued access token.
 		_ = json.NewEncoder(w).Encode(struct {
-			AccessToken string `json:"access_token"`
-			TokenType   string `json:"token_type"`
-			ExpiresIn   int64  `json:"expires_in"`
-			Scope       string `json:"scope"`
-		}{result.AccessToken, "Bearer", result.ExpiresIn, strings.Join(result.Scopes, " ")})
+			AccessToken  string `json:"access_token"`
+			TokenType    string `json:"token_type"`
+			ExpiresIn    int64  `json:"expires_in"`
+			RefreshToken string `json:"refresh_token,omitempty"`
+			Scope        string `json:"scope"`
+		}{result.AccessToken, "Bearer", result.ExpiresIn, result.RefreshToken, strings.Join(result.Scopes, " ")})
 	})
 }

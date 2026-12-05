@@ -1,10 +1,28 @@
-# OAuth protocol primitives for pre-registered public clients
+# OAuth protocol primitives for public clients
 
-`webauth/oauthserver` validates a fixed client registry, exact redirect URIs, resource identifiers,
-S256 PKCE authorization and token requests, and generates RFC 8414 / RFC 9728 metadata. It provides
-one-use credential generation helpers, a registered redirect builder and a bounded token HTTP
-wrapper. The wrapper reports the scopes actually returned by the host. It performs no outbound
-requests, dynamic registration, refresh-token exchange, or client metadata discovery.
+`webauth/oauthserver` validates a client registry, redirect URIs, resource identifiers, S256 PKCE
+authorization and token requests, and generates RFC 8414 / RFC 9728 metadata. It provides one-use
+credential generation helpers, a registered redirect builder and a bounded token HTTP wrapper. The
+wrapper reports the scopes actually returned by the host. It performs no outbound requests and no
+dynamic client registration.
+
+Optional parts, all off by default:
+
+- `Client.Native` marks an installed application (RFC 8252). Its registered loopback redirect URIs
+  (`http://127.0.0.1/...`, `http://[::1]/...`, `http://localhost/...`) match any port with the same
+  path and query, and are accepted without `AllowLoopbackHTTP`. Other redirect URIs stay exact.
+- `Config.ResolveClient` finds clients outside the configured list, such as a client ID metadata
+  document URL. `IsClientIDMetadataURL` checks the URL form and `ParseClientMetadata` validates a
+  fetched document for a public client. Fetching it stays with the host: bound its size to
+  `MaxClientMetadataBytes`, bound the time, refuse private network destinations, and apply the
+  host's allowlist. Use `AuthorizationContext`, `AuthorizationResponseContext` and `TokenContext`
+  so the resolver sees the request context.
+- `Config.RefreshTokens` accepts the `refresh_token` grant and lets the host return a
+  `TokenResult.RefreshToken`. The exchange callback must find the grant by
+  `DigestSecret(request.RefreshToken)`, check that it is current, unexpired and was issued to
+  `request.ClientID`, keep `request.Scopes` within the original grant and rotate the refresh token in
+  the same atomic step. A rotated refresh token presented again should end the whole grant.
+- `Config.ClientIDMetadataDocuments` advertises `client_id_metadata_document_supported`.
 
 `Token` and `TokenHandler` check that a token request is well formed and names a registered client,
 redirect URI and the resource. They keep no codes, so redeeming one is the host's decision. The
@@ -28,8 +46,8 @@ changes must invalidate outstanding grants, including when a previous configurat
 the fingerprint alone cannot prevent an A-to-B-to-A transition. Use a durable monotonic activation
 generation alongside the fingerprint.
 
-In this version, registered redirect URIs are exact strings, including loopback ports. HTTP is
-allowed only for explicit loopback development configuration. Existing redirect query parameters
+Registered redirect URIs are exact strings, including loopback ports, except the loopback URIs of a
+native client. HTTP is otherwise allowed only for explicit loopback development configuration. Existing redirect query parameters
 must not use OAuth response names. Issuer and resource are bounded canonical absolute URLs; paths
 with encoded characters, dot segments, or empty fragments are refused. OAuth `state` is optional,
 bounded printable ASCII, and is returned exactly if supplied. The host must not log request bodies,

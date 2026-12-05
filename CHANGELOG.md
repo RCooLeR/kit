@@ -5,6 +5,15 @@ may change interfaces; such changes are listed here.
 
 ## Unreleased
 
+- `webauth/oauthserver`: optional parts for agent clients, all off by default and leaving an
+  existing registry's fingerprint unchanged: `Client.Native` loopback redirects on any port
+  (RFC 8252), `Config.ResolveClient` with `AuthorizationContext`, `TokenContext` and
+  `AuthorizationResponseContext`, client ID metadata document helpers (`IsClientIDMetadataURL`,
+  `ParseClientMetadata`), the `refresh_token` grant (`Config.RefreshTokens`,
+  `TokenRequest.GrantType`, `TokenRequest.RefreshToken`, `TokenRequest.Scopes`,
+  `TokenResult.RefreshToken`) and `client_id_metadata_document_supported` in the metadata. A
+  configuration may now hold 32 scopes. The token handler answers `server_error` instead of
+  `invalid_request` when a resolver cannot look a client up.
 - `directmail`: a destination has twelve seconds up to the submission boundary instead of four
   (connecting is still limited to four), and the final reply is waited for until `Timeout`, so
   greeting delays no longer fail every attempt. New `Options.EndpointTimeout`; `Timeout` still
