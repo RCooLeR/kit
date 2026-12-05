@@ -1,8 +1,8 @@
 # Search Console page queries
 
 `searchconsole` reads top web-search queries for one canonical page in a Google
-Search Console URL-prefix property. It extracts the existing Pressprout CLI
-transport; the host still authorizes the page and acquires its OAuth access token.
+Search Console URL-prefix property. The host authorizes the page and acquires its
+OAuth access token.
 
 Create a client with `New(Options{AccessToken: token, Timeout: 20*time.Second})`,
 then call `QueryPage` with the exact property, page, inclusive Pacific-calendar

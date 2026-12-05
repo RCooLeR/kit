@@ -52,10 +52,10 @@ func TestQueryPageContract(t *testing.T) {
 		if filter.Dimension != "page" || filter.Operator != "equals" || filter.Expression != query.Page {
 			t.Fatal("lost exact page filter")
 		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"responseAggregationType":"byPage","rows":[{"keys":["що таке Pressprout"],"clicks":3,"impressions":12,"ctr":0.25,"position":4.5}],"futureField":true}`))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"responseAggregationType":"byPage","rows":[{"keys":["що таке приклад"],"clicks":3,"impressions":12,"ctr":0.25,"position":4.5}],"futureField":true}`))}, nil
 	}))
 	rows, err := c.QueryPage(t.Context(), query)
-	if err != nil || calls != 1 || len(rows) != 1 || rows[0] != (QueryRow{"що таке Pressprout", 3, 12, 0.25, 4.5}) {
+	if err != nil || calls != 1 || len(rows) != 1 || rows[0] != (QueryRow{"що таке приклад", 3, 12, 0.25, 4.5}) {
 		t.Fatalf("unexpected rows: %+v, %v", rows, err)
 	}
 }
