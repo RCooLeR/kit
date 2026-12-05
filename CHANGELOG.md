@@ -5,6 +5,8 @@ may change interfaces; such changes are listed here.
 
 ## Unreleased
 
+- `directmail`: bounded single-recipient direct-to-MX SMTP over verified STARTTLS, with pinned public destinations and an explicit durable submission boundary; queues and sender authentication remain host-owned.
+
 - `searchconsole`: bounded, read-only top-query reports for one URL-prefix property page; token and page authority remain host-owned.
 - Add a bounded SendGrid sending adapter with optional private acknowledgement ID.
 - Add an embedded, consent-gated direct GA4 page measurement runtime.

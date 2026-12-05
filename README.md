@@ -32,6 +32,7 @@ Three rules shape the module:
 | [`httpclient`](httpclient/README.md) | Bounded outbound HTTP with caller-supplied destination and redirect policy, redacted errors and no retry loop | standard library |
 | [`awsses`](awsses/README.md) | One bounded Amazon SES v2 submission with a durable send boundary | AWS SDK for Go v2 |
 | [`mailgun`](mailgun/README.md) | One bounded Mailgun submission with a durable send boundary | standard library |
+| [`directmail`](directmail/README.md) | Bounded direct-to-MX SMTP with public DNS/IP restrictions, required verified STARTTLS and a durable submission boundary | standard library |
 | [`searchconsole`](searchconsole/README.md) | Bounded Google Search Console top-query reports for one authorized page | standard library |
 | [`sendgrid`](sendgrid/README.md) | One bounded SendGrid submission with a durable send boundary | standard library |
 | [`measurement`](measurement/README.md) | First-party, consent-gated direct GA4 page measurement runtime | standard library |
