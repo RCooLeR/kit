@@ -26,10 +26,14 @@ domain. `Timeout` defaults to twenty seconds and may be reduced, never increased
 That deadline includes DNS, all connections, TLS, message writes and the final
 acknowledgement. Each endpoint also has a four-second budget. A trusted injected
 resolver or dialer must honor contexts; the host's durable callback must do so too.
-The standard resolver and dialer are used when no replacements are provided.
+The standard resolver and dialer are used when no replacements are provided. The
+standard resolver is asked for fully qualified names, so the host's DNS search list
+never applies; an injected resolver receives names without a trailing dot.
 
 The client accepts one bare ASCII sender and recipient with DNS domains, and up
-to **2 MiB** of already allocated MIME bytes. It uses no authentication and
+to **2 MiB** of already allocated MIME bytes. A carriage return outside CRLF is
+refused, because a server that reads it as a line end could be made to end the
+message early. The client uses no authentication and
 requires STARTTLS with TLS 1.2 or later and a valid certificate for the selected
 MX hostname. `RootCAs` can supply trusted roots; there is no switch to disable
 certificate verification or send in plaintext. The complete SMTP response stream,

@@ -6,6 +6,17 @@ one-use credential generation helpers, a registered redirect builder and a bound
 wrapper. The wrapper reports the scopes actually returned by the host. It performs no outbound
 requests, dynamic registration, refresh-token exchange, or client metadata discovery.
 
+`Token` and `TokenHandler` check that a token request is well formed and names a registered client,
+redirect URI and the resource. They keep no codes, so redeeming one is the host's decision. The
+exchange callback must find the grant by `DigestSecret(request.Code)` and return `ErrInvalidGrant`
+unless all of this holds:
+
+- the code is unexpired and not yet used;
+- `request.ClientID`, `request.RedirectURI` and `request.Resource` equal the ones the code was issued
+  for;
+- `VerifyPKCE(challenge, request.Verifier)` is true for the challenge stored with the code. Without
+  this check PKCE protects nothing.
+
 This package is not an authorization server by itself. The host must implement browser-bound
 consent, CSRF protection, access policies, admission and cleanup limits, per-user revocation,
 durable atomic one-use authorization-code consumption, credential-digest storage, original

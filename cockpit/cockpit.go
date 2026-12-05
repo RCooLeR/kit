@@ -122,11 +122,13 @@ func (s Summary) Validate() error {
 }
 
 // insideApp reports whether path stays in the application: a hash route or a path on its own host.
+// Browsers read a backslash as a slash and drop tabs and line breaks, so a path holding one could
+// name another host and is refused.
 func insideApp(path string) bool {
 	if strings.HasPrefix(path, "#/") {
 		return true
 	}
-	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//")
+	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//") && !strings.ContainsAny(path, "\\\t\r\n")
 }
 
 func validTone(tone Tone) bool {

@@ -58,6 +58,8 @@ func TestConfigurationAndMessageBounds(t *testing.T) {
 	for _, change := range []func(*Message){
 		func(m *Message) { m.To = "recipient@[127.0.0.1]" }, func(m *Message) { m.From = "sender@example.org\r\nMAIL FROM:<bad@example.org>" },
 		func(m *Message) { m.Data = nil }, func(m *Message) { m.Data = make([]byte, MaxMessageBytes+1) }, func(m *Message) { m.To = "Recipient <recipient@example.net>" },
+		func(m *Message) { m.Data = []byte("Subject: x\r\n\r\nbody\r.\r\nMAIL FROM:<bad@example.org>\r\n") },
+		func(m *Message) { m.Data = []byte("Subject: x\r\n\r\nbody\r") },
 	} {
 		m := validMessage()
 		change(&m)
@@ -65,6 +67,22 @@ func TestConfigurationAndMessageBounds(t *testing.T) {
 		if err != nil || got != (Result{State: NotSubmitted, Code: "invalid_message"}) {
 			t.Fatalf("invalid message: %+v %v", got, err)
 		}
+	}
+}
+
+func TestStandardResolverIsAskedForFullyQualifiedNames(t *testing.T) {
+	client, err := New(Options{HelloName: "sender.example.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := client.options.Resolver.(rooted); !ok || got.resolver != net.DefaultResolver {
+		t.Fatalf("default resolver: %#v", client.options.Resolver)
+	}
+	dns := &dnsFixture{}
+	_, _ = rooted{dns}.LookupMX(t.Context(), "example.net")
+	_, _ = rooted{dns}.LookupNetIP(t.Context(), "ip", "mx.example.net")
+	if got := strings.Join(dns.lookups, ","); got != "mx:example.net.,ip:mx.example.net." {
+		t.Fatalf("lookups: %s", got)
 	}
 }
 
@@ -390,7 +408,7 @@ func TestBeforeErrorAndCancellation(t *testing.T) {
 			if err != nil || got.State != Unknown {
 				t.Fatalf("cancelled submitted message: %+v %v", got, err)
 			}
-		} else if err != beforeErr || got.State != NotSubmitted {
+		} else if err != beforeErr || got.State != NotSubmitted { //nolint:errorlint // the contract is "returned unchanged"
 			t.Fatalf("before error: %+v %v", got, err)
 		}
 		if calls != 1 {

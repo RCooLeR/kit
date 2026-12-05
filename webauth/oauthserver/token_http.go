@@ -21,7 +21,14 @@ type TokenResult struct {
 }
 
 // TokenHandler validates the wire request and never reveals a host error to a client.
-// exchange must atomically consume the code and persist only the token digest.
+//
+// The request reaching exchange is well formed, nothing more: this package keeps no
+// codes, so exchange decides whether the code may be redeemed. It must find the grant
+// by DigestSecret(Code) and return ErrInvalidGrant unless the code is unexpired and
+// unused, ClientID, RedirectURI and Resource equal the grant's, and
+// VerifyPKCE(grant's challenge, Verifier) is true. Without that last check PKCE
+// protects nothing. It must consume the code and persist only the token digest in one
+// atomic step.
 func (s *Server) TokenHandler(exchange func(context.Context, TokenRequest) (TokenResult, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

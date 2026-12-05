@@ -4,6 +4,7 @@
 package directmail
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -34,6 +35,7 @@ const (
 // State distinguishes confirmed acceptance, refusal and uncertain submission.
 type State string
 
+// Submission states: what the recipient's server confirmed, or what is not known.
 const (
 	Accepted     State = "accepted"
 	Rejected     State = "rejected"
@@ -58,10 +60,25 @@ type Resolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
 
+// rooted asks its resolver for fully qualified names, so the host's DNS search
+// list never applies: a name that does not exist could otherwise resolve under a
+// local suffix and take the message to another server.
+type rooted struct{ resolver Resolver }
+
+func (r rooted) LookupMX(ctx context.Context, name string) ([]*net.MX, error) {
+	return r.resolver.LookupMX(ctx, name+".")
+}
+
+func (r rooted) LookupNetIP(ctx context.Context, network, name string) ([]netip.Addr, error) {
+	return r.resolver.LookupNetIP(ctx, network, name+".")
+}
+
 // Options configures immutable client policy. Timeout defaults to twenty seconds
 // and cannot exceed it. HelloName is an ASCII DNS name sent in EHLO. RootCAs may
 // supply deployment trust roots; TLS hostname verification cannot be disabled.
-// Nil Resolver and DialContext use the standard resolver and TCP dialer.
+// Nil Resolver and DialContext use the standard resolver, asked for fully
+// qualified names, and the TCP dialer. An injected Resolver receives names
+// without a trailing dot.
 type Options struct {
 	HelloName   string
 	Timeout     time.Duration
@@ -73,6 +90,7 @@ type Options struct {
 // Message is one ASCII envelope sender and recipient with caller-composed MIME.
 // Callers must bound allocations before constructing Data and must not mutate it
 // during Send. The host is responsible for valid MIME and sender authentication.
+// A carriage return outside CRLF is refused.
 type Message struct {
 	From, To string
 	Data     []byte
@@ -91,7 +109,7 @@ func New(o Options) (*Client, error) {
 		return nil, errors.New("directmail: invalid configuration")
 	}
 	if o.Resolver == nil {
-		o.Resolver = net.DefaultResolver
+		o.Resolver = rooted{net.DefaultResolver}
 	}
 	if o.DialContext == nil {
 		o.DialContext = (&net.Dialer{}).DialContext
@@ -145,6 +163,22 @@ func mailbox(s string) (string, bool) {
 	return d, domain(d)
 }
 
+// bareCR reports a carriage return that is not part of CRLF. Some servers read
+// one as a line end, which would let message content end DATA early. A bare line
+// feed needs no check: net/textproto sends it as CRLF.
+func bareCR(data []byte) bool {
+	for {
+		i := bytes.IndexByte(data, '\r')
+		if i < 0 {
+			return false
+		}
+		if i+1 == len(data) || data[i+1] != '\n' {
+			return true
+		}
+		data = data[i+2:]
+	}
+}
+
 // Send performs one bounded recipient delivery attempt. It may try another
 // pinned address or MX only before invoking before. The callback runs after MIME
 // bytes are written and immediately before DATA's terminating dot. Its error is
@@ -154,7 +188,8 @@ func mailbox(s string) (string, bool) {
 func (c *Client) Send(ctx context.Context, m Message, before func(context.Context) error) (Result, error) {
 	d, validTo := mailbox(m.To)
 	_, validFrom := mailbox(m.From)
-	if ctx == nil || before == nil || !validTo || !validFrom || len(m.Data) == 0 || len(m.Data) > MaxMessageBytes {
+	if ctx == nil || before == nil || !validTo || !validFrom || len(m.Data) == 0 || len(m.Data) > MaxMessageBytes ||
+		bareCR(m.Data) {
 		return Result{State: NotSubmitted, Code: "invalid_message"}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.options.Timeout)
@@ -267,7 +302,7 @@ func (c *Client) hosts(ctx context.Context, d string) ([]string, Result) {
 	}
 	// Randomize equal-preference exchangers even for custom resolvers. The
 	// stable preference sort then preserves that randomized order within ties.
-	rand.Shuffle(len(mxs), func(i, j int) { mxs[i], mxs[j] = mxs[j], mxs[i] })
+	rand.Shuffle(len(mxs), func(i, j int) { mxs[i], mxs[j] = mxs[j], mxs[i] }) //nolint:gosec // G404: no secret
 	sort.SliceStable(mxs, func(i, j int) bool { return mxs[i].Pref < mxs[j].Pref })
 	hosts := make([]string, 0, len(mxs))
 	seen := make(map[string]bool, len(mxs))
@@ -324,7 +359,8 @@ var blockedIPv4 = []netip.Prefix{
 }
 
 var blockedIPv6 = []netip.Prefix{
-	netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3fff::/20"),
 }
 
 // budgetConn caps aggregate server input, including TLS records. It prevents
@@ -346,7 +382,9 @@ func (c *budgetConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *Client) send(ctx context.Context, host string, ip netip.Addr, m Message, before func(context.Context) error) (Result, bool, error) {
+func (c *Client) send(
+	ctx context.Context, host string, ip netip.Addr, m Message, before func(context.Context) error,
+) (Result, bool, error) {
 	conn, err := c.options.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), "25"))
 	if err != nil {
 		return Result{State: Transient, Code: "smtp_connect"}, false, nil

@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/RCooLeR/kit/secret"
@@ -49,6 +50,7 @@ const (
 	maxFileBytes   = 16 << 10
 	maxCookieBytes = 2048
 	maxQueryBytes  = 8192
+	hostPrefix     = "__Host-"
 )
 
 // SocialProviders are the upstream providers an issuer may broker, by the names it uses.
@@ -211,7 +213,9 @@ type Options struct {
 	// PublicURL is the application's public address. Attempts are bound to it, and the cookie is
 	// Secure when it is https.
 	PublicURL *url.URL
-	// CookieName names the attempt cookie, such as "herald_oidc".
+	// CookieName names the attempt cookie, such as "herald_oidc". Other hosts under the same parent
+	// domain can plant a cookie of an ordinary name; an https application that must rule that out
+	// gives the name a "__Host-" prefix, and the cookie is then set on the whole host ("/").
 	CookieName string
 	// SocialProviders are the file's providers that Request.Social may name.
 	SocialProviders []string
@@ -313,9 +317,10 @@ func (f *Flow) authorizationURL(ctx context.Context, attempt oidcsso.Attempt, re
 var passiveErrors = []string{"login_required", "interaction_required", "consent_required", "account_selection_required"}
 
 // Finish checks a callback request, consumes its attempt and clears the cookie, and returns what
-// was verified. Call it from the handler of CallbackPath; on any error, answer with the same
-// failure page for the purpose returned: once the attempt is found, a rejection keeps its Purpose
-// and Carry (an empty Purpose means no attempt was found).
+// was verified. A request whose state is not the cookie's leaves both, so the attempt can still
+// finish. Call it from the handler of CallbackPath; on any error, answer with the same failure
+// page for the purpose returned: once the attempt is found, a rejection keeps its Purpose and
+// Carry (an empty Purpose means no attempt was found).
 func (f *Flow) Finish(w http.ResponseWriter, r *http.Request) (Result, error) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if r.Method != http.MethodGet || len(r.URL.RawQuery) > maxQueryBytes {
@@ -327,13 +332,15 @@ func (f *Flow) Finish(w http.ResponseWriter, r *http.Request) (Result, error) {
 		return Result{}, fmt.Errorf("%w: missing or repeated cookie or state", ErrRejected)
 	}
 	value := cookies[0].Value
-	http.SetCookie(w, f.cookie("", -1))
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(value)
 	var attempt pending
 	if err != nil || json.Unmarshal(raw, &attempt) != nil ||
 		subtle.ConstantTimeCompare([]byte(attempt.State), []byte(query.Get("state"))) != 1 {
+		// The cookie stays: any page can send the browser here with a state of its own, and that
+		// must not end the sign-in in progress.
 		return Result{}, fmt.Errorf("%w: state does not match the attempt", ErrRejected)
 	}
+	http.SetCookie(w, f.cookie("", -1))
 	valid, err := f.opts.Attempts.Consume(r.Context(), f.digest(value), f.opts.Now())
 	if err != nil || !valid {
 		return Result{}, fmt.Errorf("%w: unknown, used or expired attempt", ErrRejected)
@@ -368,12 +375,16 @@ func (f *Flow) digest(value string) [32]byte {
 }
 
 // cookie is the attempt cookie: host-only, not readable by scripts, sent on the top-level return
-// from the issuer (Lax) and only to the federation routes.
+// from the issuer (Lax) and only to the federation routes, except under a "__Host-" name.
 func (f *Flow) cookie(value string, maxAge int) *http.Cookie {
+	path := "/api/v1/federation"
+	if strings.HasPrefix(f.opts.CookieName, hostPrefix) {
+		path = "/" // browsers refuse the prefix with any other path
+	}
 	// Secure follows the public URL: an application reached over plain http on the local network
 	// could not keep a Secure cookie.
 	return &http.Cookie{ //nolint:gosec // G124: Secure is set for every https public URL
-		Name: f.opts.CookieName, Value: value, Path: "/api/v1/federation", MaxAge: maxAge,
+		Name: f.opts.CookieName, Value: value, Path: path, MaxAge: maxAge,
 		Secure: f.opts.PublicURL.Scheme == "https", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	}
 }

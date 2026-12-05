@@ -5,6 +5,17 @@ may change interfaces; such changes are listed here.
 
 ## Unreleased
 
+- `directmail`: the standard resolver is asked for fully qualified names, so a DNS search list
+  never applies to a recipient domain, and a message with a carriage return outside CRLF is refused
+  as `invalid_message`.
+- `webauth/federation`: a callback with a state that is not the cookie's no longer clears the
+  attempt cookie, and a cookie name with the `__Host-` prefix is set with path `/`, which browsers
+  require for it.
+- `webauth/oauthserver`: the documentation spells out what a token exchange must check, the PKCE
+  verifier included.
+- `measurement`: a refusal that cannot be saved removes the stored choice.
+- `cockpit`: an item path with a backslash, tab or line break is refused.
+
 - `directmail`: bounded single-recipient direct-to-MX SMTP over verified STARTTLS, with pinned public destinations and an explicit durable submission boundary; queues and sender authentication remain host-owned.
 
 - `searchconsole`: bounded, read-only top-query reports for one URL-prefix property page; token and page authority remain host-owned.

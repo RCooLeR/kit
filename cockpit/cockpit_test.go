@@ -142,6 +142,9 @@ func TestASummaryOutsideTheContractIsRefused(t *testing.T) {
 		"item tone":        func(s *Summary) { s.Items[0].Tone = "loud" },
 		"item without id":  func(s *Summary) { s.Items[0].ID = "" },
 		"path outside app": func(s *Summary) { s.Items[0].Path = "https://elsewhere.example/" },
+		"another host":     func(s *Summary) { s.Items[0].Path = "//elsewhere.example/" },
+		"backslash host":   func(s *Summary) { s.Items[0].Path = `/\elsewhere.example/` },
+		"tab before host":  func(s *Summary) { s.Items[0].Path = "/\t/elsewhere.example/" },
 		"six items": func(s *Summary) {
 			for len(s.Items) < 6 {
 				s.Items = append(s.Items, s.Items[0])

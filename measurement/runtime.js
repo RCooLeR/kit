@@ -57,6 +57,9 @@
       return true;
     } catch (_) { return false; }
   }
+  function forget() {
+    try { localStorage.removeItem(key); } catch (_) {}
+  }
   function button(text, fn) {
     const el = document.createElement("button");
     el.type = "button"; el.textContent = text; el.addEventListener("click", fn);
@@ -113,7 +116,9 @@
       choice = true; close(); start();
     });
     const reject = button(config.text.reject, () => {
-      save(false); choice = false; deny(); close();
+      // A refusal that cannot be written must not leave an earlier grant to be read after the reload.
+      if (!save(false)) forget();
+      choice = false; deny(); close();
       if (started) location.reload();
     });
     accept.className = reject.className = "rcooler-measurement-action";

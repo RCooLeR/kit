@@ -180,6 +180,27 @@ func TestASignInRoundTripWorksOnce(t *testing.T) {
 	}
 }
 
+func TestAForeignStateLeavesTheAttemptAlive(t *testing.T) {
+	f := newFixture(t)
+	location, cookie := f.start(t, Request{Purpose: PurposeSignIn})
+	_, recorder, err := f.finish(t, http.MethodGet, "code=good-code&state=other", cookie)
+	if !errors.Is(err, ErrRejected) || len(recorder.Result().Cookies()) != 0 {
+		t.Fatalf("a foreign callback = %v with cookies %+v; want rejected and the cookie kept", err, recorder.Result().Cookies())
+	}
+	if _, _, err := f.finish(t, http.MethodGet, "code=good-code&state="+stateOf(t, location), cookie); err != nil {
+		t.Fatalf("the real callback afterwards = %v", err)
+	}
+}
+
+func TestAHostPrefixedCookieCoversTheWholeHost(t *testing.T) {
+	f := newFixture(t)
+	f.flow.opts.CookieName = "__Host-app_oidc"
+	_, cookie := f.start(t, Request{Purpose: PurposeSignIn})
+	if cookie.Path != "/" || !cookie.Secure || cookie.Domain != "" {
+		t.Fatalf("cookie = %+v, want what a browser accepts under the __Host- prefix", cookie)
+	}
+}
+
 func TestCallbacksThatDoNotFitAreRejected(t *testing.T) {
 	tamper := func(t *testing.T, cookie *http.Cookie) *http.Cookie {
 		t.Helper()
