@@ -25,11 +25,16 @@ import (
 const MaxMessageBytes = 2 << 20
 
 const (
-	maxTimeout      = 20 * time.Second
-	endpointTimeout = 4 * time.Second
-	maxMX           = 16
-	maxIPs          = 16
-	maxDials        = 32
+	defaultTimeout = 20 * time.Second
+	// maxTimeout is the longest reply wait RFC 5321 section 4.5.3.2 asks of a sender.
+	maxTimeout = 10 * time.Minute
+	// defaultEndpointTimeout leaves room for servers that hold back their greeting.
+	defaultEndpointTimeout = 12 * time.Second
+	// connectTimeout keeps an address that never answers from using up the endpoint budget.
+	connectTimeout = 4 * time.Second
+	maxMX          = 16
+	maxIPs         = 16
+	maxDials       = 32
 )
 
 // State distinguishes confirmed acceptance, refusal and uncertain submission.
@@ -73,18 +78,25 @@ func (r rooted) LookupNetIP(ctx context.Context, network, name string) ([]netip.
 	return r.resolver.LookupNetIP(ctx, network, name+".")
 }
 
-// Options configures immutable client policy. Timeout defaults to twenty seconds
-// and cannot exceed it. HelloName is an ASCII DNS name sent in EHLO. RootCAs may
-// supply deployment trust roots; TLS hostname verification cannot be disabled.
-// Nil Resolver and DialContext use the standard resolver, asked for fully
-// qualified names, and the TCP dialer. An injected Resolver receives names
-// without a trailing dot.
+// Options configures immutable client policy. HelloName is an ASCII DNS name sent
+// in EHLO. RootCAs may supply deployment trust roots; TLS hostname verification
+// cannot be disabled. Nil Resolver and DialContext use the standard resolver,
+// asked for fully qualified names, and the TCP dialer. An injected Resolver
+// receives names without a trailing dot.
+//
+// Timeout bounds a whole Send. It defaults to twenty seconds and cannot exceed ten
+// minutes. EndpointTimeout bounds one destination up to the submission boundary:
+// connecting (at most four seconds of it), greeting, TLS, envelope and message
+// bytes. It defaults to twelve seconds and never extends Timeout. The wait for the
+// final reply has all that is left of Timeout. A host that raises Timeout keeps its
+// own context and queue lease longer than that.
 type Options struct {
-	HelloName   string
-	Timeout     time.Duration
-	Resolver    Resolver
-	DialContext func(context.Context, string, string) (net.Conn, error)
-	RootCAs     *x509.CertPool
+	HelloName       string
+	Timeout         time.Duration
+	EndpointTimeout time.Duration
+	Resolver        Resolver
+	DialContext     func(context.Context, string, string) (net.Conn, error)
+	RootCAs         *x509.CertPool
 }
 
 // Message is one ASCII envelope sender and recipient with caller-composed MIME.
@@ -103,9 +115,12 @@ type Client struct{ options Options }
 func New(o Options) (*Client, error) {
 	o.HelloName = strings.ToLower(o.HelloName)
 	if o.Timeout == 0 {
-		o.Timeout = maxTimeout
+		o.Timeout = defaultTimeout
 	}
-	if !domain(o.HelloName) || o.Timeout <= 0 || o.Timeout > maxTimeout {
+	if o.EndpointTimeout == 0 {
+		o.EndpointTimeout = defaultEndpointTimeout
+	}
+	if !domain(o.HelloName) || o.Timeout <= 0 || o.Timeout > maxTimeout || o.EndpointTimeout <= 0 {
 		return nil, errors.New("directmail: invalid configuration")
 	}
 	if o.Resolver == nil {
@@ -250,9 +265,7 @@ func (c *Client) Send(ctx context.Context, m Message, before func(context.Contex
 				return Result{State: Transient, Code: "dial_limit"}, nil
 			}
 			dials++
-			endpoint, stop := context.WithTimeout(ctx, endpointTimeout)
-			got, submitted, err := c.send(endpoint, host, ip, m, before)
-			stop()
+			got, submitted, err := c.send(ctx, host, ip, m, before)
 			if err != nil || submitted || got.State == Accepted || got.State == Rejected {
 				return got, err
 			}
@@ -382,48 +395,34 @@ func (c *budgetConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// send makes one attempt at one address. ctx ends with the whole call; everything
+// before the submission boundary also has the endpoint budget.
 func (c *Client) send(
 	ctx context.Context, host string, ip netip.Addr, m Message, before func(context.Context) error,
 ) (Result, bool, error) {
-	conn, err := c.options.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), "25"))
+	attempt, cancel := context.WithTimeout(ctx, c.options.EndpointTimeout)
+	defer cancel()
+	dialing, dialed := context.WithTimeout(attempt, connectTimeout)
+	conn, err := c.options.DialContext(dialing, "tcp", net.JoinHostPort(ip.String(), "25"))
+	dialed()
 	if err != nil {
 		return Result{State: Transient, Code: "smtp_connect"}, false, nil
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := conn.SetDeadline(deadline); err != nil {
-			return Result{State: Transient, Code: "smtp_connect"}, false, nil
-		}
+	release := context.AfterFunc(attempt, func() { _ = conn.Close() })
+	defer release()
+	if err := bound(attempt, conn); err != nil {
+		return Result{State: Transient, Code: "smtp_connect"}, false, nil
 	}
-	client, err := smtp.NewClient(&budgetConn{Conn: conn, remaining: 512 << 10}, host)
-	if err != nil {
-		return smtpFailure(err, "smtp_greeting", false), false, nil
+	data, failure := c.prepare(conn, host, m)
+	if data == nil {
+		return failure, false, nil
 	}
-	if err := client.Hello(c.options.HelloName); err != nil {
-		return smtpFailure(err, "smtp_hello", false), false, nil
-	}
-	if ok, _ := client.Extension("STARTTLS"); !ok {
-		return Result{State: Transient, Code: "tls_required"}, false, nil
-	}
-	if err := client.StartTLS(&tls.Config{ServerName: host, RootCAs: c.options.RootCAs, MinVersion: tls.VersionTLS12}); err != nil {
-		return smtpFailure(err, "smtp_tls", false), false, nil
-	}
-	if _, ok := client.TLSConnectionState(); !ok {
-		return Result{State: Transient, Code: "tls_required"}, false, nil
-	}
-	if err := client.Mail(m.From); err != nil {
-		return smtpFailure(err, "smtp_sender", false), false, nil
-	}
-	if err := client.Rcpt(m.To); err != nil {
-		return smtpFailure(err, "smtp_recipient", false), false, nil
-	}
-	data, err := client.Data()
-	if err != nil {
-		return smtpFailure(err, "smtp_data", false), false, nil
-	}
-	if _, err := data.Write(m.Data); err != nil {
+	// Only the terminating dot is missing. The endpoint budget ends here: giving up on
+	// the final reply early would leave an accepted message in doubt.
+	if !release() || bound(ctx, conn) != nil {
 		return Result{State: Transient, Code: "smtp_write"}, false, nil
 	}
 	if err := before(ctx); err != nil {
@@ -435,6 +434,50 @@ func (c *Client) send(
 		return smtpFailure(err, "smtp_ack_lost", true), true, nil
 	}
 	return Result{State: Accepted, Code: "smtp_250", SMTPCode: 250}, true, nil
+}
+
+// bound makes the connection's reads and writes end when ctx's time is up.
+func bound(ctx context.Context, conn net.Conn) error {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return nil
+	}
+	return conn.SetDeadline(deadline)
+}
+
+// prepare takes a connection through TLS and the envelope and writes the message.
+// Closing the returned writer submits it. On failure the writer is nil.
+func (c *Client) prepare(conn net.Conn, host string, m Message) (io.WriteCloser, Result) {
+	client, err := smtp.NewClient(&budgetConn{Conn: conn, remaining: 512 << 10}, host)
+	if err != nil {
+		return nil, smtpFailure(err, "smtp_greeting", false)
+	}
+	if err := client.Hello(c.options.HelloName); err != nil {
+		return nil, smtpFailure(err, "smtp_hello", false)
+	}
+	if ok, _ := client.Extension("STARTTLS"); !ok {
+		return nil, Result{State: Transient, Code: "tls_required"}
+	}
+	if err := client.StartTLS(&tls.Config{ServerName: host, RootCAs: c.options.RootCAs, MinVersion: tls.VersionTLS12}); err != nil {
+		return nil, smtpFailure(err, "smtp_tls", false)
+	}
+	if _, ok := client.TLSConnectionState(); !ok {
+		return nil, Result{State: Transient, Code: "tls_required"}
+	}
+	if err := client.Mail(m.From); err != nil {
+		return nil, smtpFailure(err, "smtp_sender", false)
+	}
+	if err := client.Rcpt(m.To); err != nil {
+		return nil, smtpFailure(err, "smtp_recipient", false)
+	}
+	data, err := client.Data()
+	if err != nil {
+		return nil, smtpFailure(err, "smtp_data", false)
+	}
+	if _, err := data.Write(m.Data); err != nil {
+		return nil, Result{State: Transient, Code: "smtp_write"}
+	}
+	return data, Result{}
 }
 
 func smtpFailure(err error, code string, submitted bool) Result {

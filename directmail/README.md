@@ -22,13 +22,28 @@ result, err := client.Send(ctx, directmail.Message{
 ```
 
 `HelloName` is a valid ASCII DNS name supplied by the host; it can use the sender
-domain. `Timeout` defaults to twenty seconds and may be reduced, never increased.
-That deadline includes DNS, all connections, TLS, message writes and the final
-acknowledgement. Each endpoint also has a four-second budget. A trusted injected
-resolver or dialer must honor contexts; the host's durable callback must do so too.
-The standard resolver and dialer are used when no replacements are provided. The
-standard resolver is asked for fully qualified names, so the host's DNS search list
-never applies; an injected resolver receives names without a trailing dot.
+domain. A trusted injected resolver or dialer must honor contexts; the host's
+durable callback must do so too. The standard resolver and dialer are used when no
+replacements are provided. The standard resolver is asked for fully qualified
+names, so the host's DNS search list never applies; an injected resolver receives
+names without a trailing dot.
+
+## Time budgets
+
+| Option | Default | Covers |
+| --- | --- | --- |
+| `Timeout` | 20 s, at most 10 min | The whole `Send`: DNS, all connections, TLS, message writes, the callback and the final reply. |
+| `EndpointTimeout` | 12 s | One destination up to the callback: connecting (never more than 4 s of it), greeting, TLS, envelope and message bytes. |
+
+`EndpointTimeout` never extends `Timeout`. Once the message is written, the callback
+and the wait for the final reply have all that is left of `Timeout`. Some servers
+hold back their greeting for several seconds, and some answer the end of the
+message only after filtering it; [RFC 5321 section
+4.5.3.2](https://www.rfc-editor.org/rfc/rfc5321#section-4.5.3.2) allows them up to
+ten minutes for the latter. A reply that comes too late leaves the send `Unknown`, so
+a host that can wait should raise `Timeout`, keeping its own context deadline and
+queue lease comfortably longer. With the defaults, one server that accepts the
+connection and then says nothing leaves about eight seconds for the next.
 
 The client accepts one bare ASCII sender and recipient with DNS domains, and up
 to **2 MiB** of already allocated MIME bytes. A carriage return outside CRLF is

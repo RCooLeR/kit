@@ -46,14 +46,18 @@ func validMessage() Message {
 }
 
 func TestConfigurationAndMessageBounds(t *testing.T) {
-	for _, options := range []Options{{}, {HelloName: "localhost"}, {HelloName: "sender.example.org", Timeout: 21 * time.Second}, {HelloName: "sender.example.org", Timeout: -1}, {HelloName: "127.0.0.1"}, {HelloName: "bad\r\n.example.org"}} {
+	for _, options := range []Options{{}, {HelloName: "localhost"}, {HelloName: "sender.example.org", Timeout: 10*time.Minute + 1}, {HelloName: "sender.example.org", Timeout: -1}, {HelloName: "sender.example.org", EndpointTimeout: -1}, {HelloName: "127.0.0.1"}, {HelloName: "bad\r\n.example.org"}} {
 		if _, err := New(options); err == nil {
 			t.Fatalf("accepted invalid configuration: %+v", options)
 		}
 	}
 	client, err := New(Options{HelloName: "SENDER.EXAMPLE.ORG"})
-	if err != nil || client.options.Timeout != 20*time.Second || client.options.HelloName != "sender.example.org" {
+	if err != nil || client.options.Timeout != 20*time.Second || client.options.EndpointTimeout != 12*time.Second ||
+		client.options.HelloName != "sender.example.org" {
 		t.Fatalf("defaults: %+v %v", client, err)
+	}
+	if _, err := New(Options{HelloName: "sender.example.org", Timeout: 10 * time.Minute}); err != nil {
+		t.Fatalf("a host may wait ten minutes: %v", err)
 	}
 	for _, change := range []func(*Message){
 		func(m *Message) { m.To = "recipient@[127.0.0.1]" }, func(m *Message) { m.From = "sender@example.org\r\nMAIL FROM:<bad@example.org>" },
@@ -164,6 +168,7 @@ type smtpFixture struct {
 	recipientReply string
 	finalReply     string
 	waitAfterData  bool
+	finalDelay     time.Duration
 	boundary       *atomic.Int32
 	data           []byte
 }
@@ -267,7 +272,67 @@ func (f *smtpFixture) serve(conn net.Conn) error {
 	if f.finalReply == "" {
 		return nil
 	}
+	time.Sleep(f.finalDelay)
 	return p.PrintfLine("%s", f.finalReply)
+}
+
+func TestSlowFinalReplyOutlastsTheEndpointBudget(t *testing.T) {
+	cert, roots := fixtureCertificate(t, "mx.example.net")
+	var boundary atomic.Int32
+	fixture := &smtpFixture{certificate: cert, finalReply: "250 Queued", finalDelay: 1500 * time.Millisecond, boundary: &boundary}
+	done := make(chan error, 1)
+	dns := &dnsFixture{mx: []*net.MX{{Host: "mx.example.net."}}, ips: map[string][]netip.Addr{"mx.example.net": {netip.MustParseAddr("8.8.8.8")}}}
+	client, err := New(Options{HelloName: "sender.example.org", Timeout: 10 * time.Second, EndpointTimeout: time.Second, Resolver: dns, RootCAs: roots, DialContext: func(context.Context, string, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		go func() { done <- fixture.serve(b) }()
+		return a, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.Send(t.Context(), validMessage(), func(ctx context.Context) error {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < 5*time.Second {
+			t.Error("the host's callback was held to the endpoint budget")
+		}
+		boundary.Add(1)
+		return nil
+	})
+	if err != nil || got.State != Accepted {
+		t.Fatalf("slow final reply: %+v %v", got, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSilentExchangerIsLeftAfterTheEndpointBudget(t *testing.T) {
+	cert, roots := fixtureCertificate(t, "backup.example.net")
+	var boundary atomic.Int32
+	fixture := &smtpFixture{certificate: cert, finalReply: "250 Queued", boundary: &boundary}
+	done := make(chan error, 1)
+	dns := &dnsFixture{
+		mx:  []*net.MX{{Pref: 10, Host: "mx.example.net."}, {Pref: 20, Host: "backup.example.net."}},
+		ips: map[string][]netip.Addr{"mx.example.net": {netip.MustParseAddr("93.184.216.34")}, "backup.example.net": {netip.MustParseAddr("8.8.8.8")}},
+	}
+	client, err := New(Options{HelloName: "sender.example.org", Timeout: 10 * time.Second, EndpointTimeout: time.Second, Resolver: dns, RootCAs: roots, DialContext: func(_ context.Context, _ string, address string) (net.Conn, error) {
+		a, b := net.Pipe()
+		if address == "8.8.8.8:25" {
+			go func() { done <- fixture.serve(b) }()
+		} else {
+			t.Cleanup(func() { _ = b.Close() })
+		}
+		return a, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.Send(t.Context(), validMessage(), func(context.Context) error { boundary.Add(1); return nil })
+	if err != nil || got.State != Accepted {
+		t.Fatalf("silent first exchanger: %+v %v", got, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestVerifiedTLSSubmissionAndAmbiguity(t *testing.T) {

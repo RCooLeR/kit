@@ -5,6 +5,10 @@ may change interfaces; such changes are listed here.
 
 ## Unreleased
 
+- `directmail`: a destination has twelve seconds up to the submission boundary instead of four
+  (connecting is still limited to four), and the final reply is waited for until `Timeout`, so
+  greeting delays no longer fail every attempt. New `Options.EndpointTimeout`; `Timeout` still
+  defaults to twenty seconds and may now be raised to ten minutes.
 - `directmail`: the standard resolver is asked for fully qualified names, so a DNS search list
   never applies to a recipient domain, and a message with a carriage return outside CRLF is refused
   as `invalid_message`.
