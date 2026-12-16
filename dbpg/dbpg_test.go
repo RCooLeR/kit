@@ -2,6 +2,8 @@ package dbpg
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -135,5 +137,24 @@ func TestOpenWaitsForADatabaseThatComesUpLate(t *testing.T) {
 	cancel()
 	if _, err := Open(ctx, Options{DSN: "postgres://herald@127.0.0.1:1/herald", WaitFor: time.Minute}); err == nil {
 		t.Fatal("Open with a cancelled context succeeded")
+	}
+}
+
+func TestOpenBoundsAStartupConnectionByWaitFor(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	// TCP can connect to the listening socket while PostgreSQL startup gets no answer.
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	started := time.Now()
+	_, err = Open(ctx, Options{
+		DSN:     "postgres://app@" + listener.Addr().String() + "/app?sslmode=disable",
+		WaitFor: 100 * time.Millisecond, ConnectTimeout: 5 * time.Second,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) >= 2*time.Second {
+		t.Fatalf("Open returned after %v with %v, want a startup deadline", time.Since(started), err)
 	}
 }

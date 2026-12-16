@@ -64,7 +64,8 @@ func TestAuthorizationAndTokenParsing(t *testing.T) {
 }
 
 func TestConfigurationAndRedirectSafety(t *testing.T) {
-	base := Config{Issuer: "https://desk.example.test/oauth", Resource: "https://desk.example.test/mcp", Clients: []Client{{ID: "desktop", Name: "Desktop", RedirectURIs: []string{"https://client.example.test/callback?keep=1"}}}, Scopes: []string{"article:text", "article:seo"}}
+	const redirectURI = "https://client.example.test/callback?keep=1&caption=read%20only&first=%2f"
+	base := Config{Issuer: "https://desk.example.test/oauth", Resource: "https://desk.example.test/mcp", Clients: []Client{{ID: "desktop", Name: "Desktop", RedirectURIs: []string{redirectURI}}}, Scopes: []string{"article:text", "article:seo"}}
 	server, err := New(base)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +78,7 @@ func TestConfigurationAndRedirectSafety(t *testing.T) {
 		t.Fatal("fingerprint unstable across equivalent ordering")
 	}
 	changed := base
-	changed.Clients = []Client{{ID: "desktop", Name: "Changed", RedirectURIs: []string{"https://client.example.test/callback?keep=1"}}}
+	changed.Clients = []Client{{ID: "desktop", Name: "Changed", RedirectURIs: []string{redirectURI}}}
 	newServer, err := New(changed)
 	if err != nil || newServer.Fingerprint() == original {
 		t.Fatal("changed client not detected")
@@ -110,10 +111,13 @@ func TestConfigurationAndRedirectSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := AuthorizationRequest{ClientID: "desktop", RedirectURI: "https://client.example.test/callback?keep=1", Resource: base.Resource, HasState: true, State: ""}
+	req := AuthorizationRequest{ClientID: "desktop", RedirectURI: redirectURI, Resource: base.Resource, HasState: true, State: ""}
 	result, err := server.AuthorizationResponse(req, secret, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.HasPrefix(result, redirectURI+"&") {
+		t.Fatal("authorization response changed the redirect's existing query")
 	}
 	u, err := url.Parse(result)
 	if err != nil || u.Query().Get("keep") != "1" || u.Query().Get("code") != secret || u.Query().Get("iss") != base.Issuer {

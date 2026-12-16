@@ -97,10 +97,28 @@ func TestNewChecksItsOptions(t *testing.T) {
 		"URL without host": {BaseURL: "herald:8080", APIKey: "k"},
 		"other scheme":     {BaseURL: "ftp://herald", APIKey: "k"},
 		"no key":           {BaseURL: "http://herald:8080"},
+		"base query":       {BaseURL: "https://herald.example.test/?lang=en", APIKey: "k"},
+		"base fragment":    {BaseURL: "https://herald.example.test/#", APIKey: "k"},
+		"base userinfo":    {BaseURL: "https://producer@herald.example.test/", APIKey: "k"},
 	} {
 		if _, err := New(opts); err == nil {
 			t.Errorf("New with %s succeeded", name)
 		}
+	}
+}
+
+func TestSendKeepsTheBasePathPrefix(t *testing.T) {
+	fake := newFakeHerald(t)
+	client, err := New(Options{BaseURL: fake.server.URL + "/gateway/herald/", APIKey: "test-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Send(t.Context(), reading()); err != nil {
+		t.Fatal(err)
+	}
+	requests := fake.seen()
+	if len(requests) != 1 || requests[0].path != "/gateway/herald/v1/events" {
+		t.Fatal("Send did not preserve the base path prefix")
 	}
 }
 
@@ -464,7 +482,7 @@ func waitFor(t *testing.T, what string, condition func() bool) {
 
 func TestSpoolFilesArePrivateAndComplete(t *testing.T) {
 	fake := newFakeHerald(t)
-	dir := filepath.Join(t.TempDir(), "spool")
+	dir := filepath.Join(t.TempDir(), "events", "spool")
 	client := newClient(t, fake, dir)
 	fake.answer(http.StatusServiceUnavailable, "")
 

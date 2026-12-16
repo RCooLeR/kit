@@ -1,8 +1,11 @@
 package herald
 
 import (
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -23,7 +26,7 @@ const (
 )
 
 func openSpool(dir string) (*spool, error) {
-	if err := os.MkdirAll(dir, spoolDirMode); err != nil {
+	if err := makeSpoolDir(dir); err != nil {
 		return nil, fmt.Errorf("herald: create spool directory: %w", err)
 	}
 	root, err := os.OpenRoot(dir)
@@ -33,15 +36,52 @@ func openSpool(dir string) (*spool, error) {
 	return &spool{root: root}, nil
 }
 
-// put writes one event so that a crash leaves either the whole file or none: a temporary name
-// first, then a rename.
+func makeSpoolDir(dir string) error {
+	var parents []string
+	for path := filepath.Clean(dir); ; {
+		_, err := os.Stat(path)
+		if !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return err
+		}
+		parents = append(parents, parent)
+		path = parent
+	}
+	if err := os.MkdirAll(dir, spoolDirMode); err != nil {
+		return err
+	}
+	// Publish new directory entries from the deepest parent back to the existing ancestor.
+	for _, parent := range parents {
+		file, err := os.Open(parent)
+		if err != nil {
+			return err
+		}
+		if err := syncAndCloseDirectory(file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncAndCloseDirectory(dir *os.File) error {
+	return errors.Join(syncDirectory(dir), dir.Close())
+}
+
+// put syncs both the event bytes and the directory entry before acknowledging the write.
 func (s *spool) put(firstAttempt time.Time, eventID string, body []byte) error {
+	if strings.ContainsAny(eventID, "/\\:\x00") {
+		return errors.New("event ID cannot be used in the spool")
+	}
 	name := fmt.Sprintf("%020d-%s%s", firstAttempt.UnixNano(), eventID, spoolSuffix)
-	temporary := name + ".tmp"
-	file, err := s.root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, spoolFileMode)
+	temporary := rand.Text() + ".tmp"
+	file, err := s.root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, spoolFileMode)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = s.root.Remove(temporary) }() // Remove a partial write if it still has its temporary name.
 	if _, err := file.Write(body); err != nil {
 		_ = file.Close() // the write error is the one worth reporting
 		return err
@@ -53,7 +93,17 @@ func (s *spool) put(firstAttempt time.Time, eventID string, body []byte) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return s.root.Rename(temporary, name)
+	if err := s.root.Rename(temporary, name); err != nil {
+		return err
+	}
+	dir, err := s.root.Open(".")
+	if err != nil {
+		return fmt.Errorf("open spool directory for sync: %w", err)
+	}
+	if err := syncAndCloseDirectory(dir); err != nil {
+		return fmt.Errorf("sync spool directory: %w", err)
+	}
+	return nil
 }
 
 // list returns the spooled files, oldest first. Half-written temporary files are not events.

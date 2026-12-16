@@ -72,14 +72,15 @@ func validateConfig(config Config) error {
 }
 
 // NewProvider discovers a fixed issuer and prepares a verifier using its keys.
-// Discovery and back-channel requests use bounded timeouts and cannot redirect.
+// Back-channel requests have a timeout, a response size limit and no redirects.
 func NewProvider(ctx context.Context, config Config) (*Provider, error) {
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
 	issuer, _ := providerURL(config.Issuer)
 	client := &http.Client{
-		Timeout: providerRequestTimeout,
+		Timeout:   providerRequestTimeout,
+		Transport: providerTransport{http.DefaultTransport},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

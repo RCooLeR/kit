@@ -4,6 +4,8 @@
 // The migrations are numbered files in golang-migrate's naming (000001_init_schema.up.sql and
 // .down.sql) at the root of the file system passed in. The service decides when to migrate: on
 // start, or only through a `migrate` subcommand with Check guarding the start.
+// PostgreSQL checkout and statements use the caller's context. Lock acquisition also has a
+// timeout, and cleanup has its own deadline so it can release the session after cancellation.
 package dbmigrate
 
 import (
@@ -13,10 +15,8 @@ import (
 	"io/fs"
 
 	"github.com/golang-migrate/migrate/v4"
-	migratepgx "github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // ErrSchemaMismatch means the database is behind or ahead of the migrations this binary carries,
@@ -88,10 +88,8 @@ func Latest(migrations fs.FS) (uint, error) {
 	}
 }
 
-// withMigrator runs fn with a migrator on a connection of its own. golang-migrate holds an
-// advisory lock on that connection, so two instances starting together do not migrate at once.
-// The library takes no context: ctx is only checked before the start.
-func withMigrator(ctx context.Context, pool *pgxpool.Pool, migrations fs.FS, fn func(m *migrate.Migrate) error) error {
+// withMigrator holds one dedicated pool connection and its advisory lock through setup and fn.
+func withMigrator(ctx context.Context, pool *pgxpool.Pool, migrations fs.FS, fn func(m *migrate.Migrate) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -99,20 +97,25 @@ func withMigrator(ctx context.Context, pool *pgxpool.Pool, migrations fs.FS, fn 
 	if err != nil {
 		return fmt.Errorf("open embedded migrations: %w", err)
 	}
-	// Closing this wrapper (through the migrator) returns its connection; the pool stays open.
-	db := stdlib.OpenDBFromPool(pool)
-	driver, err := migratepgx.WithInstance(db, &migratepgx.Config{})
+	defer func() { err = errors.Join(err, source.Close()) }()
+	conn, err := pool.Acquire(ctx)
 	if err != nil {
-		_ = db.Close()     // nothing was taken from the pool yet
-		_ = source.Close() // the driver error is the one worth reporting
-		return fmt.Errorf("prepare migration driver: %w", err)
+		return fmt.Errorf("acquire migration connection: %w", err)
 	}
+	defer conn.Release()
+
+	driver, err := prepareDriver(ctx, conn)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, driver.releaseLock()) }()
+	if err := driver.ensureVersionTable(); err != nil {
+		return err
+	}
+
 	m, err := migrate.NewWithInstance("iofs", source, "pgx5", driver)
 	if err != nil {
-		_ = driver.Close() // as above
-		_ = source.Close()
 		return fmt.Errorf("create migrator: %w", err)
 	}
-	defer func() { _, _ = m.Close() }() // releases the lock connection; fn's error is the one worth reporting
 	return fn(m)
 }

@@ -2,8 +2,10 @@ package healthcheck
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -112,7 +114,27 @@ func TestProbeHonoursACancelledContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := Probe(ctx, server.URL, time.Second); err == nil {
-		t.Fatal("Probe succeeded with a cancelled context")
+	if err := Probe(ctx, server.URL, time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatal("Probe did not return context cancellation")
+	}
+}
+
+func TestProbeErrorsKeepTheStatusAndOmitTheConfiguredURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	probe, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal("parse test server address")
+	}
+	probe.User = url.UserPassword("probe-user", "probe-password")
+	probe.RawQuery = "check=private-marker"
+	if err := Probe(t.Context(), probe.String(), time.Second); err == nil || err.Error() != "healthcheck returned HTTP 503" {
+		t.Fatal("Probe did not return a status-only error")
+	}
+	server.Close()
+	if err := Probe(t.Context(), probe.String(), time.Second); err == nil || err.Error() != "healthcheck request failed" {
+		t.Fatal("Probe did not return a redacted transport error")
 	}
 }

@@ -1,6 +1,7 @@
 package oidcsso
 
 import (
+	"compress/gzip"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -164,6 +165,29 @@ func TestProviderValidatesDiscoveryAndFixedURLs(t *testing.T) {
 	}
 }
 
+func TestProviderLimitsDiscoveryAndDecompressedKeys(t *testing.T) {
+	idp := newTestIssuer(t)
+	config := idp.config("reports")
+	idp.mu.Lock()
+	original := idp.metadata
+	idp.metadata = maps.Clone(original)
+	idp.metadata["description"] = strings.Repeat("a", maxProviderResponseBytes)
+	idp.mu.Unlock()
+	if _, err := NewProvider(t.Context(), config); !errors.Is(err, ErrDiscovery) {
+		t.Fatalf("oversized discovery response = %v, want ErrDiscovery", err)
+	}
+	idp.mu.Lock()
+	idp.metadata = original
+	idp.mu.Unlock()
+	provider := idp.open(t, config)
+	idp.largeKeys.Store(true)
+	attempt, err := NewAttempt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAuthenticationFailure(t, provider, idp.code(config, attempt, nil), attempt)
+}
+
 type testIssuer struct {
 	server         *httptest.Server
 	key            *rsa.PrivateKey
@@ -173,6 +197,7 @@ type testIssuer struct {
 	redirectCalls  atomic.Int64
 	discoveryCalls atomic.Int64
 	discoveryDown  atomic.Bool
+	largeKeys      atomic.Bool
 	authorize      http.HandlerFunc
 }
 
@@ -246,11 +271,20 @@ func (f *testIssuer) serve(w http.ResponseWriter, r *http.Request) {
 		encodeTestResponse(w, metadata)
 	case "/keys":
 		public := f.key.PublicKey
-		encodeTestResponse(w, map[string]any{"keys": []map[string]string{{
+		keys := map[string]any{"keys": []map[string]string{{
 			"kty": "RSA", "kid": "active", "alg": "RS256", "use": "sig",
 			"n": base64.RawURLEncoding.EncodeToString(public.N.Bytes()),
 			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(public.E)).Bytes()),
-		}}})
+		}}}
+		if f.largeKeys.Load() {
+			keys["description"] = strings.Repeat("a", maxProviderResponseBytes)
+			w.Header().Set("Content-Encoding", "gzip")
+			compressed := gzip.NewWriter(w)
+			_ = json.NewEncoder(compressed).Encode(keys)
+			_ = compressed.Close()
+			return
+		}
+		encodeTestResponse(w, keys)
 	case "/authorize", "/sign-in":
 		f.mu.Lock()
 		authorize := f.authorize

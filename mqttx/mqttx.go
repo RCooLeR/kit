@@ -40,6 +40,9 @@ const (
 // ErrNotConnected means a publish was attempted while the client has no connection.
 var ErrNotConnected = errors.New("mqtt: not connected")
 
+// ErrSubscriptionRefused means the broker did not grant a subscription.
+var ErrSubscriptionRefused = errors.New("mqtt: broker refused subscription")
+
 // Options configure a Client.
 type Options struct {
 	// Broker is the broker's address: tcp://host:1883, ssl://host:8883 or ws://host/path.
@@ -143,9 +146,8 @@ func (c *Client) onConnect(client paho.Client) {
 	handlers := append([]func(context.Context){}, c.connectFns...)
 	c.mu.Unlock()
 	for topic, handler := range subscriptions {
-		token := client.Subscribe(topic, 1, wrap(handler))
-		if !token.WaitTimeout(c.opts.Timeout) || token.Error() != nil {
-			c.opts.Logger.Warn("mqtt subscription failed", "topic", topic, "error", token.Error())
+		if err := c.subscribe(c.ctx, client, topic, handler); err != nil {
+			c.opts.Logger.Warn("mqtt subscription failed", "topic", topic, "error", err)
 		}
 	}
 	for _, handler := range handlers {
@@ -253,7 +255,8 @@ func (c *Client) Publish(ctx context.Context, topic string, payload []byte, reta
 }
 
 // Subscribe receives the messages of topic (a filter may use + and #) with handler, now and after
-// every reconnect. The handler runs on the client's goroutine and must return quickly.
+// every reconnect. When connected it waits for the broker's decision. The handler runs on the
+// client's goroutine and must return quickly.
 func (c *Client) Subscribe(ctx context.Context, topic string, handler func(topic string, payload []byte)) error {
 	c.mu.Lock()
 	c.subscriptions[topic] = handler
@@ -261,10 +264,27 @@ func (c *Client) Subscribe(ctx context.Context, topic string, handler func(topic
 	if !c.client.IsConnectionOpen() {
 		return nil // subscribed on the next connect
 	}
-	if err := c.wait(ctx, c.client.Subscribe(topic, 1, wrap(handler)), c.opts.Timeout); err != nil {
+	if err := c.subscribe(ctx, c.client, topic, handler); err != nil {
 		return fmt.Errorf("subscribe %s: %w", topic, err)
 	}
 	return nil
+}
+
+func (c *Client) subscribe(ctx context.Context, client paho.Client, topic string, handler func(string, []byte)) error {
+	token := client.Subscribe(topic, 1, wrap(handler))
+	if err := c.wait(ctx, token, c.opts.Timeout); err != nil {
+		return err
+	}
+	// The token completes even for a refused filter. Paho can normalize the filter in its result.
+	if acknowledged, ok := token.(*paho.SubscribeToken); ok {
+		results := acknowledged.Result()
+		for _, granted := range results {
+			if len(results) == 1 && granted <= 1 {
+				return nil
+			}
+		}
+	}
+	return ErrSubscriptionRefused
 }
 
 // WatchBirth calls replay when Home Assistant announces it is online on statusTopic (its

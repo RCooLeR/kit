@@ -44,10 +44,14 @@ type Result struct {
 	// Structured is the structured output as JSON, empty when the tool gave none.
 	Structured string
 	IsError    bool
+	wire       string
 }
 
-// All is everything the client received, for checks that look at the whole answer.
+// All includes the readable text and the full wire result for checks on content and metadata.
 func (r Result) All() string {
+	if r.wire != "" {
+		return r.Text + "\n" + r.wire
+	}
 	return r.Text + "\n" + r.Structured
 }
 
@@ -55,7 +59,7 @@ func (r Result) All() string {
 func (r Result) Decode(t testing.TB, v any) {
 	t.Helper()
 	if err := json.Unmarshal([]byte(r.Structured), v); err != nil {
-		t.Fatalf("decode %s: %v", r.Structured, err)
+		t.Fatalf("decode structured tool output into %T", v)
 	}
 }
 
@@ -64,7 +68,7 @@ func Call(t testing.TB, session *mcp.ClientSession, name string, args any) Resul
 	t.Helper()
 	answer, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
-		t.Fatalf("call %s: %v", name, err)
+		t.Fatalf("call %s: protocol error", name)
 	}
 	var result Result
 	result.IsError = answer.IsError
@@ -78,10 +82,15 @@ func Call(t testing.TB, session *mcp.ClientSession, name string, args any) Resul
 	if answer.StructuredContent != nil {
 		structured, err := json.Marshal(answer.StructuredContent)
 		if err != nil {
-			t.Fatalf("encode the structured output of %s: %v", name, err)
+			t.Fatalf("encode the structured output of %s", name)
 		}
 		result.Structured = string(structured)
 	}
+	wire, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatalf("encode the result of %s", name)
+	}
+	result.wire = string(wire)
 	return result
 }
 
@@ -121,17 +130,10 @@ func FindSecret(text string, known ...string) string {
 }
 
 // NoSecret fails the test when text holds one of the known secret values or something that looks
-// like a secret. The message names where the text came from and only the start of the match.
+// like a secret. The diagnostic names where the text came from.
 func NoSecret(t testing.TB, where, text string, known ...string) {
 	t.Helper()
-	if match := FindSecret(text, known...); match != "" {
-		t.Errorf("%s shows something secret: %q…", where, prefix(match, 12))
+	if FindSecret(text, known...) != "" {
+		t.Errorf("%s contains secret-like data", where)
 	}
-}
-
-func prefix(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
 }

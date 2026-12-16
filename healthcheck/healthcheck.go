@@ -24,14 +24,15 @@ const DefaultTimeout = 3 * time.Second
 // host. Otherwise the address is built from the server's listen address and the path: a missing
 // host and the wildcard addresses 0.0.0.0 and :: become 127.0.0.1, because the probe runs next to
 // the server. The path is required in that case; there is no default endpoint.
+// Errors omit the supplied URL and listen address.
 func URL(rawURL, listenAddr, path string) (string, error) {
 	if rawURL != "" {
 		parsed, err := url.Parse(rawURL)
 		if err != nil {
-			return "", fmt.Errorf("parse healthcheck URL: %w", err)
+			return "", errors.New("healthcheck URL is invalid")
 		}
 		if parsed.Scheme == "" || parsed.Host == "" {
-			return "", fmt.Errorf("healthcheck URL must include scheme and host: %q", rawURL)
+			return "", errors.New("healthcheck URL must include scheme and host")
 		}
 		return parsed.String(), nil
 	}
@@ -57,17 +58,17 @@ func splitListenAddr(addr string) (host, port string, err error) {
 	}
 	host, port, err = net.SplitHostPort(addr)
 	if err != nil {
-		return "", "", fmt.Errorf("listen address %q: %w", addr, err)
+		return "", "", errors.New("listen address must include a host and port separator")
 	}
 	if port == "" {
-		return "", "", fmt.Errorf("listen address %q has no port", addr)
+		return "", "", errors.New("listen address has no port")
 	}
 	return host, port, nil
 }
 
 // Probe sends one GET to probeURL and returns nil when the answer is a 2xx status. A redirect is
 // not followed and counts as a failure: a health endpoint answers itself. A timeout of zero or
-// less means DefaultTimeout.
+// less means DefaultTimeout. Errors omit the URL and transport details.
 func Probe(ctx context.Context, probeURL string, timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -78,15 +79,22 @@ func Probe(ctx context.Context, probeURL string, timeout time.Duration) error {
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	if err != nil {
-		return fmt.Errorf("build healthcheck request: %w", err)
+		return errors.New("build healthcheck request: invalid request")
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("healthcheck %s: %w", probeURL, err)
+		switch {
+		case errors.Is(err, context.Canceled):
+			return fmt.Errorf("healthcheck request: %w", context.Canceled)
+		case errors.Is(err, context.DeadlineExceeded):
+			return fmt.Errorf("healthcheck request: %w", context.DeadlineExceeded)
+		default:
+			return errors.New("healthcheck request failed")
+		}
 	}
 	defer func() { _ = response.Body.Close() }() // nothing was read; a close error changes nothing
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("healthcheck %s returned HTTP %d", probeURL, response.StatusCode)
+		return fmt.Errorf("healthcheck returned HTTP %d", response.StatusCode)
 	}
 	return nil
 }

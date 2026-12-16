@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -90,10 +91,22 @@ type Server struct {
 }
 
 func validURL(value string, loopback bool, allowQuery bool) bool {
+	u := parseURL(value, loopback, allowQuery)
+	if u == nil {
+		return false
+	}
+	if u.Scheme == "https" {
+		return u.Port() != "443"
+	}
+	return u.Port() != "80"
+}
+
+func parseURL(value string, loopback bool, allowQuery bool) *url.URL {
+	if value == "" || len(value) > 1024 {
+		return nil
+	}
 	u, err := url.Parse(value)
-	if len(value) == 0 ||
-		len(value) > 1024 ||
-		err != nil ||
+	if err != nil ||
 		u.String() != value ||
 		u.User != nil ||
 		u.Host == "" ||
@@ -101,7 +114,7 @@ func validURL(value string, loopback bool, allowQuery bool) bool {
 		strings.Contains(value, "#") ||
 		u.ForceQuery ||
 		(!allowQuery && u.RawQuery != "") {
-		return false
+		return nil
 	}
 	host := u.Hostname()
 	if host == "" ||
@@ -109,38 +122,39 @@ func validURL(value string, loopback bool, allowQuery bool) bool {
 		strings.HasSuffix(host, ".") ||
 		strings.ContainsAny(u.EscapedPath(), "%") ||
 		strings.Contains(u.EscapedPath(), "//") {
-		return false
+		return nil
 	}
 	for _, segment := range strings.Split(u.Path, "/") {
 		if segment == "." || segment == ".." {
-			return false
+			return nil
 		}
 	}
-	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
-		return false
+	if port := u.Port(); port != "" {
+		if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
+			return nil
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return nil
 	}
 	if allowQuery {
 		q, err := url.ParseQuery(u.RawQuery)
 		if err != nil {
-			return false
+			return nil
 		}
 		for _, key := range []string{"code", "state", "iss", "error", "error_description", "error_uri"} {
 			if _, ok := q[key]; ok {
-				return false
+				return nil
 			}
 		}
 	}
 	isLoopback := loopbackHost(host)
 	if isLoopback && !loopback {
-		return false
+		return nil
 	}
-	if u.Scheme == "https" {
-		return true
+	if u.Scheme == "https" || (u.Scheme == "http" && isLoopback) {
+		return u
 	}
-	if u.Scheme != "http" || !loopback {
-		return false
-	}
-	return isLoopback
+	return nil
 }
 
 func loopbackHost(host string) bool {
@@ -151,11 +165,8 @@ func loopbackHost(host string) bool {
 // nativeLoopback reports whether value is a loopback http redirect URI, and
 // returns it with any port removed.
 func nativeLoopback(value string) (string, bool) {
-	if !validURL(value, true, true) {
-		return "", false
-	}
-	u, err := url.Parse(value)
-	if err != nil || u.Scheme != "http" || !loopbackHost(u.Hostname()) {
+	u := parseURL(value, true, true)
+	if u == nil || u.Scheme != "http" {
 		return "", false
 	}
 	host := u.Hostname()
@@ -436,10 +447,9 @@ func (s *Server) Token(raw string) (TokenRequest, error) {
 	return s.TokenContext(context.Background(), raw)
 }
 
-// TokenContext validates an encoded token request. An authorization-code
-// request must name a known client and one of its redirect URIs. A refresh
-// request must name a configured client or a well-formed resolvable client
-// ID; the host must check that the refresh token was issued to it.
+// TokenContext validates an encoded token request against the configured
+// clients or resolver. An authorization-code request must name one of the
+// client's redirect URIs. The host must check that the grant belongs to the client.
 func (s *Server) TokenContext(ctx context.Context, raw string) (TokenRequest, error) {
 	var t TokenRequest
 	v, err := parse(raw)
@@ -452,7 +462,7 @@ func (s *Server) TokenContext(ctx context.Context, raw string) (TokenRequest, er
 		return s.codeToken(ctx, v)
 	case "refresh_token":
 		if s.refresh {
-			return s.refreshToken(v)
+			return s.refreshToken(ctx, v)
 		}
 	}
 	return t, ErrInvalid
@@ -487,7 +497,7 @@ func (s *Server) codeToken(ctx context.Context, v url.Values) (TokenRequest, err
 	return t, nil
 }
 
-func (s *Server) refreshToken(v url.Values) (TokenRequest, error) {
+func (s *Server) refreshToken(ctx context.Context, v url.Values) (TokenRequest, error) {
 	t := TokenRequest{GrantType: "refresh_token"}
 	allowed := map[string]bool{"grant_type": true, "client_id": true, "refresh_token": true, "resource": true, "scope": true}
 	for k := range v {
@@ -501,9 +511,6 @@ func (s *Server) refreshToken(v url.Values) (TokenRequest, error) {
 		return TokenRequest{}, ErrInvalid
 	}
 	t.Resource = s.resource
-	if _, configured := s.clients[t.ClientID]; !configured && (s.resolve == nil || !validClientID(t.ClientID)) {
-		return TokenRequest{}, ErrInvalid
-	}
 	if !validSecret(t.RefreshToken) {
 		return TokenRequest{}, ErrInvalid
 	}
@@ -513,6 +520,9 @@ func (s *Server) refreshToken(v url.Values) (TokenRequest, error) {
 			return TokenRequest{}, ErrInvalid
 		}
 		t.Scopes = scopes
+	}
+	if _, err := s.lookup(ctx, t.ClientID); err != nil {
+		return TokenRequest{}, err
 	}
 	return t, nil
 }
@@ -648,10 +658,7 @@ func (s *Server) AuthorizationResponseContext(ctx context.Context, a Authorizati
 	if err != nil {
 		return "", ErrInvalid
 	}
-	q, err := url.ParseQuery(target.RawQuery)
-	if err != nil {
-		return "", ErrInvalid
-	}
+	q := url.Values{"iss": {s.issuer}}
 	if denied {
 		q.Set("error", "access_denied")
 	} else {
@@ -660,8 +667,10 @@ func (s *Server) AuthorizationResponseContext(ctx context.Context, a Authorizati
 	if a.HasState {
 		q.Set("state", a.State)
 	}
-	q.Set("iss", s.issuer)
-	target.RawQuery = q.Encode()
+	if target.RawQuery != "" {
+		target.RawQuery += "&"
+	}
+	target.RawQuery += q.Encode()
 	return target.String(), nil
 }
 

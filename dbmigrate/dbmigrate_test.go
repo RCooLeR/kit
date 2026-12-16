@@ -8,7 +8,10 @@ import (
 	"slices"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	"github.com/golang-migrate/migrate/v4/database"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/RCooLeR/kit/dbmigrate"
@@ -170,5 +173,63 @@ func TestACancelledContextStopsBeforeAnythingRuns(t *testing.T) {
 	}
 	if got := columns(t, pool, "notes"); len(got) != 0 {
 		t.Fatalf("a cancelled Up still created columns %v", got)
+	}
+}
+
+func TestCheckHonoursTheDeadlineWhileAnotherSessionHoldsTheMigrationLock(t *testing.T) {
+	pool := testpg.Open(t, kitDatabase)
+	connection, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := connection.Hijack()
+	defer func() {
+		if err := holder.Close(t.Context()); err != nil {
+			t.Errorf("close lock holder: %v", err)
+		}
+	}()
+	var name, schema string
+	if err := holder.QueryRow(t.Context(), "SELECT current_database(), current_schema()").Scan(&name, &schema); err != nil {
+		t.Fatal(err)
+	}
+	lockID, err := database.GenerateAdvisoryLockId(name, schema, "schema_migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(t.Context(), "SELECT pg_advisory_lock($1::text::bigint)", lockID); err != nil {
+		t.Fatalf("hold migration lock: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if err := dbmigrate.Check(ctx, pool, migrations(t)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Check with a competing migration = %v, want context.DeadlineExceeded", err)
+	}
+	if acquired := pool.Stat().AcquiredConns(); acquired != 0 {
+		t.Fatalf("connections still acquired = %d, want zero", acquired)
+	}
+}
+
+func TestVersionTableSetupFailureReturnsTheConnection(t *testing.T) {
+	pool := testpg.Open(t, kitDatabase)
+	config := pool.Config()
+	config.MaxConns = 1
+	config.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	readOnly, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(readOnly.Close)
+	var postgresError *pgconn.PgError
+	if err := dbmigrate.Check(t.Context(), readOnly, migrations(t)); !errors.As(err, &postgresError) || postgresError.Code != "25006" {
+		t.Fatalf("Check without a version table on a read-only connection = %v, want read-only error", err)
+	}
+	if acquired := readOnly.Stat().AcquiredConns(); acquired != 0 {
+		t.Fatalf("connections still acquired = %d, want zero", acquired)
+	}
+	if err := dbmigrate.Up(t.Context(), pool, migrations(t)); err != nil {
+		t.Fatalf("Up after failed setup: %v", err)
+	}
+	if err := dbmigrate.Check(t.Context(), readOnly, migrations(t)); err != nil {
+		t.Fatalf("Check on a read-only connection with the version table: %v", err)
 	}
 }

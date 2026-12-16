@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// ErrInvalidGrant covers invalid, expired or already used authorization codes.
+// ErrInvalidGrant covers invalid, expired or already used authorization grants.
 var ErrInvalidGrant = errors.New("invalid authorization grant")
 
 // TokenResult is returned by the host only after atomic code consumption or
@@ -35,7 +35,8 @@ type TokenResult struct {
 // A refresh request reaches exchange with GrantType "refresh_token". exchange must
 // find the grant by DigestSecret(RefreshToken), return ErrInvalidGrant unless it is
 // current, unexpired and was issued to ClientID, keep Scopes within the original
-// grant, and replace the refresh token in the same atomic step. A refresh token
+// grant, and replace the refresh token in the same atomic step. If the host keeps
+// client revocation state, check it during that step. A refresh token
 // presented again after its rotation should end the whole grant.
 func (s *Server) TokenHandler(exchange func(context.Context, TokenRequest) (TokenResult, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -15,18 +15,19 @@
 package federation
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -82,9 +83,7 @@ func LoadFile(setting, path string) (File, error) {
 		RequiredACR     string   `json:"required_acr"`
 		SocialProviders []string `json:"social_providers"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&content); err != nil || decoder.More() {
+	if err := jsonv2.Unmarshal(raw, &content, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return File{}, fmt.Errorf("%s: not a client file (issuer, client_id, client_secret_file, required_acr, social_providers)", setting)
 	}
 	switch {
@@ -377,14 +376,15 @@ func (f *Flow) digest(value string) [32]byte {
 // cookie is the attempt cookie: host-only, not readable by scripts, sent on the top-level return
 // from the issuer (Lax) and only to the federation routes, except under a "__Host-" name.
 func (f *Flow) cookie(value string, maxAge int) *http.Cookie {
-	path := "/api/v1/federation"
+	callbackPath := f.opts.PublicURL.JoinPath(CallbackPath).EscapedPath()
+	cookiePath := path.Dir("/" + strings.TrimPrefix(callbackPath, "/"))
 	if strings.HasPrefix(f.opts.CookieName, hostPrefix) {
-		path = "/" // browsers refuse the prefix with any other path
+		cookiePath = "/" // browsers refuse the prefix with any other path
 	}
 	// Secure follows the public URL: an application reached over plain http on the local network
 	// could not keep a Secure cookie.
 	return &http.Cookie{ //nolint:gosec // G124: Secure is set for every https public URL
-		Name: f.opts.CookieName, Value: value, Path: path, MaxAge: maxAge,
+		Name: f.opts.CookieName, Value: value, Path: cookiePath, MaxAge: maxAge,
 		Secure: f.opts.PublicURL.Scheme == "https", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	}
 }

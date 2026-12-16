@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -124,11 +125,11 @@ func TestLoadFileReadsTheClientAndItsSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	if file.ClientSecret != "the-client-secret" || file.RequiredACR != "2" || len(file.SocialProviders) != 2 {
-		t.Fatalf("file = %+v", file)
+		t.Fatal("client file settings were not loaded")
 	}
 	config := file.Config(publicURL)
 	if config.RedirectURI != "https://app.example.test/api/v1/federation/callback" || config.Issuer != testIssuer || config.ClientID != "app" {
-		t.Fatalf("config = %+v", config)
+		t.Fatal("client configuration did not match the file and public URL")
 	}
 	for name, content := range map[string]string{
 		"unknown member":    `{"issuer":"` + testIssuer + `","client_id":"app","client_secret_file":"client_secret","email_links":true}`,
@@ -139,6 +140,7 @@ func TestLoadFileReadsTheClientAndItsSecret(t *testing.T) {
 		"unknown provider":  `{"issuer":"` + testIssuer + `","client_id":"app","client_secret_file":"client_secret","social_providers":["myspace"]}`,
 		"repeated provider": `{"issuer":"` + testIssuer + `","client_id":"app","client_secret_file":"client_secret","social_providers":["google","google"]}`,
 		"two objects":       `{"issuer":"` + testIssuer + `","client_id":"app","client_secret_file":"client_secret"} {}`,
+		"duplicate member":  `{"issuer":"` + testIssuer + `","client_id":"app","client_id":"other","client_secret_file":"client_secret"}`,
 		"too large":         `{"issuer":"` + testIssuer + `","client_id":"` + strings.Repeat("a", 17<<10) + `","client_secret_file":"client_secret"}`,
 	} {
 		_, err := LoadFile("APP_OIDC_CONFIG_FILE", writeFile(t, dir, "bad.json", content))
@@ -156,7 +158,7 @@ func TestStartBindsTheAttemptToACookie(t *testing.T) {
 	}
 	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/api/v1/federation" ||
 		cookie.MaxAge != int(DefaultLifetime/time.Second) || cookie.Domain != "" {
-		t.Fatalf("cookie = %+v, want host-only, HttpOnly, Secure, Lax, on the federation routes", cookie)
+		t.Fatal("attempt cookie attributes were invalid")
 	}
 }
 
@@ -180,6 +182,40 @@ func TestASignInRoundTripWorksOnce(t *testing.T) {
 	}
 }
 
+func TestAttemptCookieReachesTheCallbackUnderAPublicPath(t *testing.T) {
+	f := newFixture(t)
+	base := publicURL.JoinPath("portal")
+	opts := f.flow.opts
+	opts.PublicURL = base
+	flow, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.flow = flow
+	location, cookie := f.start(t, Request{Purpose: PurposeSignIn})
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := httptest.NewRequestWithContext(t.Context(), http.MethodPost, base.JoinPath(StartPath).String(), nil)
+	jar.SetCookies(start.URL, []*http.Cookie{cookie})
+	callback := base.JoinPath(CallbackPath)
+	callback.RawQuery = url.Values{"state": {stateOf(t, location)}, "code": {"good-code"}}.Encode()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, callback.String(), nil)
+	for _, cookie := range jar.Cookies(request.URL) {
+		request.AddCookie(cookie)
+	}
+	recorder := httptest.NewRecorder()
+	result, err := flow.Finish(recorder, request)
+	if err != nil || result.Identity != f.provider.identity {
+		t.Fatalf("Finish under a public path: %v", err)
+	}
+	jar.SetCookies(request.URL, recorder.Result().Cookies())
+	if len(jar.Cookies(request.URL)) != 0 {
+		t.Fatal("Finish left the attempt cookie in the jar")
+	}
+}
+
 func TestAForeignStateLeavesTheAttemptAlive(t *testing.T) {
 	f := newFixture(t)
 	location, cookie := f.start(t, Request{Purpose: PurposeSignIn})
@@ -197,7 +233,7 @@ func TestAHostPrefixedCookieCoversTheWholeHost(t *testing.T) {
 	f.flow.opts.CookieName = "__Host-app_oidc"
 	_, cookie := f.start(t, Request{Purpose: PurposeSignIn})
 	if cookie.Path != "/" || !cookie.Secure || cookie.Domain != "" {
-		t.Fatalf("cookie = %+v, want what a browser accepts under the __Host- prefix", cookie)
+		t.Fatal("host-prefixed cookie attributes were invalid")
 	}
 }
 

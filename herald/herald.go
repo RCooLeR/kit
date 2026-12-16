@@ -2,10 +2,9 @@
 // notification service. The producer decides that something happened; Herald decides who hears
 // about it, on which channel and when.
 //
-// Send never loses an event because Herald is restarting, unreachable or refusing the producer
-// (a rotated key, a route that is gone): an event that could not be delivered is written to a
-// spool directory and replayed by Flush or Run. Only an event Herald refuses for its own content
-// is dropped. Every event carries
+// With a configured spool, Send queues events that Herald cannot take while restarting,
+// unreachable or refusing the producer. Flush or Run replays the spool. Only an event Herald
+// refuses for its own content is dropped. Every event carries
 // an ID made here, and Herald treats a repeated ID as the same event, so a replay cannot notify
 // twice. Send still reports ErrSpooled, so a producer of critical events can use its own direct
 // fallback when Herald did not accept the event in time.
@@ -207,8 +206,9 @@ type Client struct {
 // New returns a client. The spool directory is created when it does not exist.
 func New(opts Options) (*Client, error) {
 	base, err := url.Parse(strings.TrimRight(opts.BaseURL, "/"))
-	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
-		return nil, errors.New("herald: BaseURL must be an http(s) URL")
+	if err != nil || base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") ||
+		base.User != nil || base.RawQuery != "" || base.ForceQuery || strings.Contains(opts.BaseURL, "#") {
+		return nil, errors.New("herald: BaseURL must be an http(s) address with an optional path prefix")
 	}
 	if opts.APIKey == "" {
 		return nil, errors.New("herald: APIKey is required")
@@ -242,7 +242,8 @@ func New(opts Options) (*Client, error) {
 // Send hands the event to Herald. It returns nil when Herald accepted it, a *RejectedError when
 // Herald refused its content, and an error wrapping ErrSpooled when the event was written to the
 // spool instead: Herald could not be reached, was busy, or refused the producer (an *AccessError,
-// wrapped too).
+// wrapped too). ErrSpooled follows successful file and directory sync. A storage error can leave
+// the event available for replay when the spool could publish its name but could not sync it.
 func (c *Client) Send(ctx context.Context, event Event) error {
 	if event.ID == "" {
 		id, err := newUUID()
@@ -461,7 +462,12 @@ func (c *Client) post(ctx context.Context, method, path string, body []byte) err
 func (c *Client) call(ctx context.Context, method, path string, body []byte, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, method, c.base.String()+path, bytes.NewReader(body))
+	target := *c.base
+	target.Path += path
+	if target.RawPath != "" {
+		target.RawPath += path
+	}
+	request, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("herald: build request: %w", err)
 	}

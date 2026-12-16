@@ -32,6 +32,7 @@ type connectPacket struct {
 type broker struct {
 	t        *testing.T
 	listener net.Listener
+	refuse   atomic.Bool
 
 	mu        sync.Mutex
 	connects  []connectPacket
@@ -157,7 +158,11 @@ func (b *broker) serve(conn net.Conn) {
 				var filter string
 				filter, rest = readString(rest)
 				rest = rest[1:]
-				granted = append(granted, 0x01)
+				code := byte(0x01)
+				if b.refuse.Load() {
+					code = 0x80
+				}
+				granted = append(granted, code)
 				b.mu.Lock()
 				b.filters = append(b.filters, filter)
 				b.mu.Unlock()
@@ -283,6 +288,20 @@ func TestPublishWaitsForTheBrokerAndRefusesWithoutAConnection(t *testing.T) {
 	_, published, _ = b.snapshot()
 	if last := published[len(published)-1]; last != (message{topic: "test-service/availability", payload: "offline", retain: true}) {
 		t.Fatalf("Close published %+v, want the retained offline availability", last)
+	}
+}
+
+func TestSubscribeReportsARefusalFromTheBroker(t *testing.T) {
+	b := newBroker(t)
+	client := newClient(t, b)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	b.refuse.Store(true)
+	if err := client.Subscribe(ctx, "test-service/status", func(string, []byte) {}); !errors.Is(err, ErrSubscriptionRefused) {
+		t.Fatalf("Subscribe = %v, want ErrSubscriptionRefused", err)
 	}
 }
 

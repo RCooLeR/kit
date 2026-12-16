@@ -1,13 +1,12 @@
 package oauthserver
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"net/url"
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // MaxClientMetadataBytes bounds a client ID metadata document. The host must
@@ -33,24 +32,25 @@ func IsClientIDMetadataURL(id string) bool {
 // becomes the document's host name. Fetching the document, bounding its size
 // and time, and refusing private network destinations stay with the host.
 func ParseClientMetadata(id string, document []byte) (Client, error) {
-	if !IsClientIDMetadataURL(id) || len(document) > MaxClientMetadataBytes || !utf8.Valid(document) {
+	if !IsClientIDMetadataURL(id) || len(document) > MaxClientMetadataBytes {
 		return Client{}, ErrInvalid
 	}
 	var doc struct {
-		ClientID                string   `json:"client_id"`
-		ClientName              *string  `json:"client_name"`
-		ClientSecret            *string  `json:"client_secret"`
-		RedirectURIs            []string `json:"redirect_uris"`
-		TokenEndpointAuthMethod *string  `json:"token_endpoint_auth_method"`
-		GrantTypes              []string `json:"grant_types"`
-		ResponseTypes           []string `json:"response_types"`
+		ClientID                          string         `json:"client_id"`
+		ClientName                        *string        `json:"client_name"`
+		ClientSecret                      jsontext.Value `json:"client_secret"`
+		ClientSecretExpiresAt             jsontext.Value `json:"client_secret_expires_at"`
+		RedirectURIs                      []string       `json:"redirect_uris"`
+		TokenEndpointAuthMethod           jsontext.Value `json:"token_endpoint_auth_method"`
+		TokenEndpointAuthMethodsSupported jsontext.Value `json:"token_endpoint_auth_methods_supported"`
+		GrantTypes                        []string       `json:"grant_types"`
+		ResponseTypes                     []string       `json:"response_types"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(document))
-	if err := decoder.Decode(&doc); err != nil || decoder.More() {
+	if err := json.Unmarshal(document, &doc); err != nil {
 		return Client{}, ErrInvalid
 	}
-	if doc.ClientID != id || doc.ClientSecret != nil ||
-		(doc.TokenEndpointAuthMethod != nil && *doc.TokenEndpointAuthMethod != "none") ||
+	if doc.ClientID != id || len(doc.ClientSecret) != 0 || len(doc.ClientSecretExpiresAt) != 0 ||
+		!supportsPublicAuth(doc.TokenEndpointAuthMethod, doc.TokenEndpointAuthMethodsSupported) ||
 		len(doc.RedirectURIs) == 0 || len(doc.RedirectURIs) > 16 {
 		return Client{}, ErrInvalid
 	}
@@ -85,4 +85,27 @@ func ParseClientMetadata(id string, document []byte) (Client, error) {
 		return Client{}, ErrInvalid
 	}
 	return c, nil
+}
+
+// Client ID metadata uses the advertised list when present, with the singular field as a fallback.
+func supportsPublicAuth(method, methods jsontext.Value) bool {
+	var single string
+	if len(method) != 0 && (json.Unmarshal(method, &single) != nil || single == "") {
+		return false
+	}
+	if len(methods) == 0 {
+		return single == "" || single == "none"
+	}
+	var supported []string
+	if json.Unmarshal(methods, &supported) != nil || !slices.Contains(supported, "none") ||
+		(single != "" && !slices.Contains(supported, single)) {
+		return false
+	}
+	for _, name := range supported {
+		switch name {
+		case "", "client_secret_basic", "client_secret_post", "client_secret_jwt":
+			return false
+		}
+	}
+	return true
 }

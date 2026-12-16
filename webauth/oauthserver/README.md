@@ -16,12 +16,17 @@ Optional parts, all off by default:
   fetched document for a public client. Fetching it stays with the host: bound its size to
   `MaxClientMetadataBytes`, bound the time, refuse private network destinations, and apply the
   host's allowlist. Use `AuthorizationContext`, `AuthorizationResponseContext` and `TokenContext`
-  so the resolver sees the request context.
+  so the resolver sees the request context. A client metadata document can advertise a list of
+  authentication methods. The parser supports the public method `none` and accepts the legacy
+  singular field when the list is absent.
 - `Config.RefreshTokens` accepts the `refresh_token` grant and lets the host return a
   `TokenResult.RefreshToken`. The exchange callback must find the grant by
   `DigestSecret(request.RefreshToken)`, check that it is current, unexpired and was issued to
   `request.ClientID`, keep `request.Scopes` within the original grant and rotate the refresh token in
-  the same atomic step. A rotated refresh token presented again should end the whole grant.
+  the same atomic step. A metadata-document client must also pass the current resolver policy
+  during refresh. The host can serve still-admitted clients from a validated cache during a transient
+  metadata outage. Apply any stored client revocations in the atomic grant check. A rotated refresh
+  token presented again should end the whole grant.
 - `Config.ClientIDMetadataDocuments` advertises `client_id_metadata_document_supported`.
 
 `Token` and `TokenHandler` check that a token request is well formed and names a registered client,
@@ -47,8 +52,9 @@ the fingerprint alone cannot prevent an A-to-B-to-A transition. Use a durable mo
 generation alongside the fingerprint.
 
 Registered redirect URIs are exact strings, including loopback ports, except the loopback URIs of a
-native client. HTTP is otherwise allowed only for explicit loopback development configuration. Existing redirect query parameters
-must not use OAuth response names. Issuer and resource are bounded canonical absolute URLs; paths
+native client. HTTP is otherwise allowed only for explicit loopback development configuration.
+The redirect keeps the registered query bytes and appends the OAuth response values. Existing query
+parameters must avoid OAuth response names. Issuer and resource are bounded canonical absolute URLs. Paths
 with encoded characters, dot segments, or empty fragments are refused. OAuth `state` is optional,
 bounded printable ASCII, and is returned exactly if supplied. The host must not log request bodies,
 state, authorization codes, PKCE verifiers, token values, or browser credentials.

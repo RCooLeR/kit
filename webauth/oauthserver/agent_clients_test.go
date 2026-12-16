@@ -47,12 +47,12 @@ func TestNativeLoopbackRedirectsMatchAnyPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a native client needs no development flag: %v", err)
 	}
-	for _, redirect := range []string{"http://127.0.0.1:49152/callback", "http://127.0.0.1/callback", "http://localhost:8080/callback", "http://[::1]:5000/callback"} {
+	for _, redirect := range []string{"http://127.0.0.1:49152/callback", "http://127.0.0.1/callback", "http://127.0.0.1:80/callback", "http://localhost:8080/callback", "http://[::1]:5000/callback"} {
 		if _, err := s.Authorization(authorizeQuery("cli", redirect).Encode()); err != nil {
 			t.Fatalf("%s refused: %v", redirect, err)
 		}
 	}
-	for _, redirect := range []string{"http://127.0.0.1:49152/other", "http://localhost:8080/callback?x=1", "http://127.0.0.2.example.test:80/callback", "https://127.0.0.1:443/callback", "http://10.0.0.1:8080/callback", "http://localhost.:8080/callback", "http://127.0.0.1:8080/callback#f"} {
+	for _, redirect := range []string{"http://127.0.0.1:49152/other", "http://localhost:8080/callback?x=1", "http://127.0.0.2.example.test:80/callback", "https://127.0.0.1:443/callback", "http://10.0.0.1:8080/callback", "http://localhost.:8080/callback", "http://127.0.0.1:8080/callback#f", "http://127.0.0.1:0/callback", "http://127.0.0.1:65536/callback"} {
 		if _, err := s.Authorization(authorizeQuery("cli", redirect).Encode()); err == nil {
 			t.Fatalf("%s accepted", redirect)
 		}
@@ -141,6 +141,27 @@ func TestResolvedClientsAndRefreshTokens(t *testing.T) {
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &out) != nil || out["refresh_token"] != next || out["access_token"] != access {
 		t.Fatalf("refresh response: %d %s", response.Code, response.Body.String())
 	}
+	for _, tc := range []struct {
+		id     string
+		status int
+	}{
+		{"https://retired.example.test/client", http.StatusBadRequest},
+		{"https://down.example.test/client", http.StatusInternalServerError},
+	} {
+		called := false
+		handler := s.TokenHandler(func(context.Context, TokenRequest) (TokenResult, error) {
+			called = true
+			return TokenResult{}, ErrInvalidGrant
+		})
+		body := url.Values{"grant_type": {"refresh_token"}, "client_id": {tc.id}, "refresh_token": {refresh}}.Encode()
+		req := httptest.NewRequest(http.MethodPost, "https://desk.example.test/oauth/token", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != tc.status || called {
+			t.Fatalf("refresh for %s: status %d, exchange called %t", tc.id, response.Code, called)
+		}
+	}
 	unrefreshed := fixture(t)
 	if _, err := unrefreshed.Token(url.Values{"grant_type": {"refresh_token"}, "client_id": {"desktop"}, "refresh_token": {refresh}}.Encode()); err == nil {
 		t.Fatal("refresh accepted without RefreshTokens")
@@ -168,19 +189,27 @@ func TestParseClientMetadata(t *testing.T) {
 	if err != nil || hosted.Name != "agent.example.test" || hosted.Native {
 		t.Fatalf("hosted document: %+v %v", hosted, err)
 	}
+	withMethods := `{"client_id":"` + documentURL + `","redirect_uris":["https://agent.example.test/callback"],"token_endpoint_auth_methods_supported":["none","private_key_jwt"]}`
+	if _, err := ParseClientMetadata(documentURL, []byte(withMethods)); err != nil {
+		t.Fatal("metadata with an advertised public method was rejected")
+	}
 	for name, document := range map[string]string{
-		"other id":         `{"client_id":"https://other.example.test/client","redirect_uris":["https://agent.example.test/callback"]}`,
-		"secret":           `{"client_id":"` + documentURL + `","client_secret":"x","redirect_uris":["https://agent.example.test/callback"]}`,
-		"private key auth": `{"client_id":"` + documentURL + `","token_endpoint_auth_method":"private_key_jwt","redirect_uris":["https://agent.example.test/callback"]}`,
-		"no redirects":     `{"client_id":"` + documentURL + `"}`,
-		"custom scheme":    `{"client_id":"` + documentURL + `","redirect_uris":["com.example.agent:/callback"]}`,
-		"plain http":       `{"client_id":"` + documentURL + `","redirect_uris":["http://agent.example.test/callback"]}`,
-		"implicit":         `{"client_id":"` + documentURL + `","response_types":["token"],"redirect_uris":["https://agent.example.test/callback"]}`,
-		"client creds":     `{"client_id":"` + documentURL + `","grant_types":["client_credentials"],"redirect_uris":["https://agent.example.test/callback"]}`,
-		"control in name":  `{"client_id":"` + documentURL + `","client_name":"a\u0007b","redirect_uris":["https://agent.example.test/callback"]}`,
-		"two documents":    `{"client_id":"` + documentURL + `","redirect_uris":["https://agent.example.test/callback"]} {}`,
-		"not an object":    `[]`,
-		"oversized":        `{"client_id":"` + documentURL + `","redirect_uris":["https://agent.example.test/callback"],"pad":"` + strings.Repeat("x", MaxClientMetadataBytes) + `"}`,
+		"other id":                               `{"client_id":"https://other.example.test/client","redirect_uris":["https://agent.example.test/callback"]}`,
+		"secret":                                 `{"client_id":"` + documentURL + `","client_secret":"x","redirect_uris":["https://agent.example.test/callback"]}`,
+		"private key auth":                       `{"client_id":"` + documentURL + `","token_endpoint_auth_method":"private_key_jwt","redirect_uris":["https://agent.example.test/callback"]}`,
+		"only private key in advertised methods": `{"client_id":"` + documentURL + `","token_endpoint_auth_methods_supported":["private_key_jwt"],"redirect_uris":["https://agent.example.test/callback"]}`,
+		"inconsistent advertised methods":        `{"client_id":"` + documentURL + `","token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none"],"redirect_uris":["https://agent.example.test/callback"]}`,
+		"secret expiry":                          `{"client_id":"` + documentURL + `","client_secret_expires_at":0,"redirect_uris":["https://agent.example.test/callback"]}`,
+		"no redirects":                           `{"client_id":"` + documentURL + `"}`,
+		"custom scheme":                          `{"client_id":"` + documentURL + `","redirect_uris":["com.example.agent:/callback"]}`,
+		"plain http":                             `{"client_id":"` + documentURL + `","redirect_uris":["http://agent.example.test/callback"]}`,
+		"implicit":                               `{"client_id":"` + documentURL + `","response_types":["token"],"redirect_uris":["https://agent.example.test/callback"]}`,
+		"client creds":                           `{"client_id":"` + documentURL + `","grant_types":["client_credentials"],"redirect_uris":["https://agent.example.test/callback"]}`,
+		"control in name":                        `{"client_id":"` + documentURL + `","client_name":"a\u0007b","redirect_uris":["https://agent.example.test/callback"]}`,
+		"two documents":                          `{"client_id":"` + documentURL + `","redirect_uris":["https://agent.example.test/callback"]} {}`,
+		"trailing delimiter":                     `{"client_id":"` + documentURL + `","redirect_uris":["https://agent.example.test/callback"]}]`,
+		"not an object":                          `[]`,
+		"oversized":                              `{"client_id":"` + documentURL + `","redirect_uris":["https://agent.example.test/callback"],"pad":"` + strings.Repeat("x", MaxClientMetadataBytes) + `"}`,
 	} {
 		if _, err := ParseClientMetadata(documentURL, []byte(document)); err == nil {
 			t.Fatalf("%s accepted", name)

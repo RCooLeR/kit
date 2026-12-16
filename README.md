@@ -95,8 +95,7 @@ To try a change of the kit in a consumer before it is committed, a temporary
 
 ## Development
 
-Go 1.27.4 (`go.mod`); CI runs with `GOTOOLCHAIN=local`, so a mismatch fails instead of downloading
-another toolchain.
+The module requires Go 1.27.5. CI uses `GOTOOLCHAIN=local` to enforce the version from `go.mod`.
 
 ```sh
 go vet ./...
@@ -121,7 +120,7 @@ network:
 ```sh
 docker run --rm --network kit-tests_default -v "${PWD}:/src" -w /src \
   -e KIT_TEST_DB_DSN=postgres://postgres:local-test-only@test-db:5432/kit_test \
-  golang:1.27.4 go test -race -count=1 -p 1 ./...
+  golang:1.27.5 go test -race -count=1 -p 1 ./...
 ```
 
 ### Adding a package

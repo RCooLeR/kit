@@ -33,8 +33,8 @@ type Options struct {
 	MaxConnLifetime time.Duration
 	// MaxConns limits the pool.
 	MaxConns int32
-	// WaitFor keeps trying the startup ping for this long when the database does not answer yet,
-	// once a second. A service started together with its database (Compose) needs this: the
+	// WaitFor bounds startup retries, including the initial ping and the waits between pings.
+	// A service started together with its database (Compose) needs this: the
 	// database can pass its own health check while it restarts at the end of its first start.
 	// Zero tries once.
 	WaitFor time.Duration
@@ -53,28 +53,32 @@ func Open(ctx context.Context, opts Options) (*pgxpool.Pool, error) {
 	if opts.MaxConns > 0 {
 		config.MaxConns = opts.MaxConns
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		return nil, fmt.Errorf("create connection pool: %w", err)
-	}
 	timeout := opts.ConnectTimeout
 	if timeout <= 0 {
 		timeout = DefaultConnectTimeout
 	}
-	deadline := time.Now().Add(opts.WaitFor)
+	startupTimeout := opts.WaitFor
+	if startupTimeout <= 0 {
+		startupTimeout = timeout
+	}
+	startup, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	pool, err := pgxpool.NewWithConfig(startup, config)
+	if err != nil {
+		return nil, fmt.Errorf("create connection pool: %w", err)
+	}
 	for {
-		err := ping(ctx, pool, timeout)
+		err := ping(startup, pool, timeout)
 		if err == nil {
 			return pool, nil
 		}
-		if ctx.Err() != nil || !time.Now().Before(deadline) {
-			pool.Close()
-			return nil, fmt.Errorf("ping database: %w", err)
+		if opts.WaitFor > 0 && startup.Err() == nil && retry.Sleep(startup, time.Second) == nil {
+			continue
 		}
-		if err := retry.Sleep(ctx, time.Second); err != nil {
-			pool.Close()
-			return nil, fmt.Errorf("ping database: %w", err)
-		}
+		err = errors.Join(err, startup.Err())
+		cancel() // Stop any initial pool connections before waiting for the pool to close.
+		pool.Close()
+		return nil, fmt.Errorf("ping database: %w", err)
 	}
 }
 

@@ -5,6 +5,19 @@ may change interfaces; such changes are listed here.
 
 ## Unreleased
 
+- `dbmigrate` uses a dedicated PostgreSQL session with context-aware setup, migrations and version
+  checks. Lock contention and failed setup release the pool connection. `dbpg` bounds the full
+  startup retry window, including each ping and backoff.
+- `webauth/oauthserver` checks the authentication methods advertised by metadata-document clients
+  and reapplies dynamic client policy during refresh. Authorization responses preserve the registered
+  query bytes, and native loopback redirects accept any valid port.
+- `webauth/federation` scopes attempt cookies to the application's public base path and requires an
+  unambiguous client file. `webauth/oidcsso` limits back-channel response bodies to 512 KiB.
+- `mqttx` reports broker-refused subscriptions on connect and reconnect. `herald` syncs spool
+  entries before reporting them queued and validates the configured base URL.
+- `healthcheck` omits URL values from failure messages. `mcpx/mcpxtest` checks the full tool result
+  for secrets and redacts its own diagnostics.
+
 - `webauth/oauthserver`: optional parts for agent clients, all off by default and leaving an
   existing registry's fingerprint unchanged: `Client.Native` loopback redirects on any port
   (RFC 8252), `Config.ResolveClient` with `AuthorizationContext`, `TokenContext` and

@@ -1,6 +1,15 @@
 package mcpxtest
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/RCooLeR/kit/mcpx"
+)
 
 func TestFindSecret(t *testing.T) {
 	planted := "Zq9-planted-value-77"
@@ -31,5 +40,48 @@ func TestFindSecret(t *testing.T) {
 		if match := FindSecret(text, planted, "pw"); match != "" {
 			t.Errorf("FindSecret(%q) = %q, want nothing", text, match)
 		}
+	}
+}
+
+func TestCallIncludesResourceAndMetadataInAll(t *testing.T) {
+	server := mcpx.New(mcpx.Options{Name: "reports", Version: "test"})
+	mcpx.AddTool(server, mcpx.Read("report", "Returns a report"),
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{
+				Meta: mcp.Meta{"marker": "metadata-fixture"},
+				Content: []mcp.Content{&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{
+					URI: "file:///report.txt", MIMEType: "text/plain", Text: "resource-fixture",
+				}}},
+			}, nil, nil
+		})
+	result := Call(t, Connect(t, server), "report", struct{}{})
+	for _, value := range []string{"metadata-fixture", "resource-fixture"} {
+		if FindSecret(result.All(), value) == "" {
+			t.Fatal("the complete result missed part of the wire response")
+		}
+	}
+}
+
+type diagnostics struct {
+	testing.TB
+	message string
+}
+
+func (d *diagnostics) Errorf(format string, args ...any) { d.message = fmt.Sprintf(format, args...) }
+func (d *diagnostics) Fatalf(format string, args ...any) { d.message = fmt.Sprintf(format, args...) }
+
+func TestTestDiagnosticsOmitSecretValues(t *testing.T) {
+	const value = "fixture-43"
+	result := Result{Structured: `{"marker":"` + value + `"}`}
+	output := &diagnostics{TB: t}
+	NoSecret(output, "report output", result.All(), value)
+	if output.message == "" || strings.Contains(output.message, value) {
+		t.Fatal("the secret check did not report a redacted failure")
+	}
+	var destination int
+	output.message = ""
+	result.Decode(output, &destination)
+	if output.message == "" || strings.Contains(output.message, value) {
+		t.Fatal("decoding did not report a redacted failure")
 	}
 }

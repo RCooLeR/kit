@@ -21,6 +21,8 @@ provider, err := oidcsso.NewLazyProvider(oidcsso.Config{
 
 Handle a configuration error at startup. Discovery runs on first use, so an issuer outage
 can leave local sign-in available.
+Back-channel requests have a ten-second timeout and a 512 KiB response limit, including after
+decompression.
 
 ## Connect the browser flow
 

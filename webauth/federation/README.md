@@ -28,7 +28,8 @@ flow, err := federation.New(federation.Options{
 `NewMemoryAttempts` suits an application that runs as one process; several replicas share an
 `Attempts` implementation over their database.
 
-The attempt cookie has the name the application gives it. Other hosts under the same parent domain
+The attempt cookie has the name the application gives it and covers the federation route under its
+public base path. Other hosts under the same parent domain
 can plant a cookie of an ordinary name; where that matters, an https application uses a `__Host-`
 name such as `__Host-reports_oidc`, and the cookie is then set with path `/`.
 
