@@ -18,7 +18,9 @@ Optional parts, all off by default:
   host's allowlist. Use `AuthorizationContext`, `AuthorizationResponseContext` and `TokenContext`
   so the resolver sees the request context. A client metadata document can advertise a list of
   authentication methods. The parser supports the public method `none` and accepts the legacy
-  singular field when the list is absent.
+  singular field when the list is absent. A document that lists `grant_types` must include
+  `authorization_code`. Other listed grants are ignored: the token endpoint accepts only
+  `authorization_code` and, with `Config.RefreshTokens`, `refresh_token`.
 - `Config.RefreshTokens` accepts the `refresh_token` grant and lets the host return a
   `TokenResult.RefreshToken`. The exchange callback must find the grant by
   `DigestSecret(request.RefreshToken)`, check that it is current, unexpired and was issued to

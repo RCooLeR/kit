@@ -11,6 +11,9 @@ may change interfaces; such changes are listed here.
 - `webauth/oauthserver` checks the authentication methods advertised by metadata-document clients
   and reapplies dynamic client policy during refresh. Authorization responses preserve the registered
   query bytes, and native loopback redirects accept any valid port.
+- `webauth/oauthserver`: `ParseClientMetadata` ignores grant types it does not know instead of
+  refusing the document. `authorization_code` must still be listed when `grant_types` is present,
+  and the token endpoint accepts the same grants as before.
 - `webauth/federation` scopes attempt cookies to the application's public base path and requires an
   unambiguous client file. `webauth/oidcsso` limits back-channel response bodies to 512 KiB.
 - `mqttx` reports broker-refused subscriptions on connect and reconnect. `herald` syncs spool

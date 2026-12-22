@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -205,6 +206,8 @@ func TestParseClientMetadata(t *testing.T) {
 		"plain http":                             `{"client_id":"` + documentURL + `","redirect_uris":["http://agent.example.test/callback"]}`,
 		"implicit":                               `{"client_id":"` + documentURL + `","response_types":["token"],"redirect_uris":["https://agent.example.test/callback"]}`,
 		"client creds":                           `{"client_id":"` + documentURL + `","grant_types":["client_credentials"],"redirect_uris":["https://agent.example.test/callback"]}`,
+		"no authorization code":                  `{"client_id":"` + documentURL + `","grant_types":["refresh_token","urn:ietf:params:oauth:grant-type:jwt-bearer"],"redirect_uris":["https://agent.example.test/callback"]}`,
+		"empty grants":                           `{"client_id":"` + documentURL + `","grant_types":[],"redirect_uris":["https://agent.example.test/callback"]}`,
 		"control in name":                        `{"client_id":"` + documentURL + `","client_name":"a\u0007b","redirect_uris":["https://agent.example.test/callback"]}`,
 		"two documents":                          `{"client_id":"` + documentURL + `","redirect_uris":["https://agent.example.test/callback"]} {}`,
 		"trailing delimiter":                     `{"client_id":"` + documentURL + `","redirect_uris":["https://agent.example.test/callback"]}]`,
@@ -219,5 +222,56 @@ func TestParseClientMetadata(t *testing.T) {
 		if IsClientIDMetadataURL(id) {
 			t.Fatalf("%s accepted as a client ID metadata URL", id)
 		}
+	}
+}
+
+// The document has the members a hosted agent publishes, including a grant this
+// server does not offer.
+func TestClientMetadataWithExtraGrantTypes(t *testing.T) {
+	const (
+		redirect  = "https://agent.example.test/api/mcp/auth_callback"
+		jwtBearer = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+	)
+	document := `{"client_id":"` + documentURL + `","client_name":"Agent","client_uri":"https://agent.example.test","redirect_uris":["` + redirect + `"],"grant_types":["authorization_code","refresh_token","` + jwtBearer + `"],"response_types":["code"],"token_endpoint_auth_method":"none"}`
+	c, err := ParseClientMetadata(documentURL, []byte(document))
+	if err != nil || c.ID != documentURL || c.Name != "Agent" || c.Native || len(c.RedirectURIs) != 1 || c.RedirectURIs[0] != redirect {
+		t.Fatalf("document with an extra grant type: %+v %v", c, err)
+	}
+	s, err := New(Config{Issuer: "https://desk.example.test/oauth", Resource: "https://desk.example.test/mcp", Scopes: []string{"content", "seo"}, RefreshTokens: true, ClientIDMetadataDocuments: true,
+		ResolveClient: func(_ context.Context, id string) (Client, error) {
+			return ParseClientMetadata(id, []byte(document))
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Authorization(authorizeQuery(documentURL, redirect).Encode()); err != nil {
+		t.Fatalf("authorization refused: %v", err)
+	}
+	metadata, _ := s.Metadata()
+	if !slices.Equal(metadata.GrantTypesSupported, []string{"authorization_code", "refresh_token"}) {
+		t.Fatalf("advertised grants: %v", metadata.GrantTypesSupported)
+	}
+	secret, _, _ := NewSecret(bytes.NewReader(bytes.Repeat([]byte{8}, 32)))
+	// Each form is valid for a supported grant, so only the grant type can refuse it.
+	for name, form := range map[string]url.Values{
+		"code form":    {"client_id": {documentURL}, "redirect_uri": {redirect}, "resource": {"https://desk.example.test/mcp"}, "code": {secret}, "code_verifier": {strings.Repeat("v", 43)}},
+		"refresh form": {"client_id": {documentURL}, "refresh_token": {secret}},
+	} {
+		supported := "authorization_code"
+		if form.Has("refresh_token") {
+			supported = "refresh_token"
+		}
+		form.Set("grant_type", supported)
+		if _, err := s.Token(form.Encode()); err != nil {
+			t.Fatalf("%s refused for %s: %v", name, supported, err)
+		}
+		form.Set("grant_type", jwtBearer)
+		if _, err := s.Token(form.Encode()); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s accepted for jwt-bearer: %v", name, err)
+		}
+	}
+	assertion := url.Values{"grant_type": {jwtBearer}, "client_id": {documentURL}, "assertion": {"e30.e30.c2ln"}}
+	if _, err := s.Token(assertion.Encode()); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a jwt-bearer token request was accepted: %v", err)
 	}
 }

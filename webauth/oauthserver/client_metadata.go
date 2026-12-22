@@ -26,7 +26,9 @@ func IsClientIDMetadataURL(id string) bool {
 
 // ParseClientMetadata validates a fetched client ID metadata document for the
 // public client id and returns it as a Client. It accepts only public clients
-// (token_endpoint_auth_method none) that use the authorization code flow.
+// (token_endpoint_auth_method none) that use the authorization code flow. When
+// grant_types is present it must list authorization_code. Any other grant listed
+// there is ignored: TokenContext alone decides which grants the server accepts.
 // Redirect URIs are https, or http on a loopback host, which makes the client
 // native: its loopback redirects then match any port. A missing client_name
 // becomes the document's host name. Fetching the document, bounding its size
@@ -54,15 +56,8 @@ func ParseClientMetadata(id string, document []byte) (Client, error) {
 		len(doc.RedirectURIs) == 0 || len(doc.RedirectURIs) > 16 {
 		return Client{}, ErrInvalid
 	}
-	if doc.GrantTypes != nil {
-		if !slices.Contains(doc.GrantTypes, "authorization_code") {
-			return Client{}, ErrInvalid
-		}
-		for _, grant := range doc.GrantTypes {
-			if grant != "authorization_code" && grant != "refresh_token" {
-				return Client{}, ErrInvalid
-			}
-		}
+	if doc.GrantTypes != nil && !slices.Contains(doc.GrantTypes, "authorization_code") {
+		return Client{}, ErrInvalid
 	}
 	if doc.ResponseTypes != nil && !slices.Equal(doc.ResponseTypes, []string{"code"}) {
 		return Client{}, ErrInvalid
