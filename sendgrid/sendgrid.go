@@ -6,16 +6,15 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/RCooLeR/kit/httpclient"
+	"github.com/RCooLeR/kit/internal/mailmessage"
 )
 
-const maxRequest = 2 << 20
+const maxRequest = mailmessage.MaxBytes
 const maxResponse = 16 << 10
 
 // State describes the evidence available for one submission.
@@ -45,9 +44,17 @@ type Options struct {
 	Transport http.RoundTripper
 }
 
-// Message contains one sender, one recipient and plain text and/or HTML.
-// Callers must bound allocations before passing data to the adapter.
-type Message struct{ From, To, Subject, Text, HTML string }
+// Header carries a list-unsubscribe or threading header.
+type Header = mailmessage.Header
+
+// InlineAsset is an embedded image referenced as cid:CID in the HTML body.
+type InlineAsset = mailmessage.InlineAsset
+
+// Attachment is a file sent separately from the body.
+type Attachment = mailmessage.Attachment
+
+// Message contains a single sender and recipient, text and/or HTML, and optional files.
+type Message mailmessage.Message
 
 // Client holds immutable connection settings.
 type Client struct {
@@ -92,7 +99,17 @@ type tracking struct {
 	Subscription enabled       `json:"subscription_tracking"`
 	Analytics    enabled       `json:"ganalytics"`
 }
+type file struct {
+	Content     []byte `json:"content"`
+	Type        string `json:"type"`
+	Filename    string `json:"filename"`
+	Disposition string `json:"disposition"`
+	ContentID   string `json:"content_id,omitempty"`
+}
 type payload struct {
+	ReplyTo          *address          `json:"reply_to,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	Attachments      []file            `json:"attachments,omitempty"`
 	From             address           `json:"from"`
 	Personalizations []personalization `json:"personalizations"`
 	Subject          string            `json:"subject"`
@@ -100,31 +117,23 @@ type payload struct {
 	Tracking         tracking          `json:"tracking_settings"`
 }
 
-func encode(m Message) ([]byte, bool) {
-	if len(m.From) == 0 || len(m.From) > 320 || len(m.To) == 0 || len(m.To) > 320 ||
-		len(m.Subject) == 0 || len(m.Subject) > 998 || len(m.Text)+len(m.HTML) > maxRequest ||
-		!utf8.ValidString(m.From+m.To+m.Subject+m.Text+m.HTML) || (m.Text == "" && m.HTML == "") {
+func encode(input Message) ([]byte, bool) {
+	m, ok := mailmessage.Message(input).Prepare(true)
+	if !ok || m.Subject == "" || !mailmessage.Printable(m.From, 320) {
 		return nil, false
 	}
-	for _, field := range []string{m.From, m.To, m.Subject} {
-		for _, c := range field {
-			if c < 0x20 || c == 0x7f {
-				return nil, false
-			}
-		}
+	p := payload{From: address{Email: m.From}, Personalizations: []personalization{{To: []address{{Email: m.To}}}}, Subject: m.Subject,
+		Headers: m.HeaderMap()}
+	if m.ReplyTo != "" {
+		p.ReplyTo = &address{Email: m.ReplyTo}
 	}
-	for _, v := range []string{m.From, m.To} {
-		a, err := mail.ParseAddress(v)
-		if err != nil || a.Address != v || a.Name != "" {
-			return nil, false
-		}
+	for _, a := range m.InlineImages {
+		p.Attachments = append(p.Attachments, file{Content: a.Data, Type: a.ContentType,
+			Filename: a.Name, Disposition: "inline", ContentID: a.CID})
 	}
-	for _, c := range m.From {
-		if c > 0x7e {
-			return nil, false
-		}
+	for _, a := range m.Attachments {
+		p.Attachments = append(p.Attachments, file{Content: a.Data, Type: a.ContentType, Filename: a.Name, Disposition: "attachment"})
 	}
-	p := payload{From: address{Email: m.From}, Personalizations: []personalization{{To: []address{{Email: m.To}}}}, Subject: m.Subject}
 	if m.Text != "" {
 		p.Content = append(p.Content, content{Type: "text/plain", Value: m.Text})
 	}

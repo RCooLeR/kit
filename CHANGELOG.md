@@ -5,6 +5,16 @@ may change interfaces; such changes are listed here.
 
 ## Unreleased
 
+- Added `sqlengine` and `sqlmigrate` for PostgreSQL, MySQL and MariaDB. The existing
+  PostgreSQL-only `dbmigrate` package remains available.
+- Added `s3`, `s3/s3test`, `backup`, `backup/backuptest` and `backup/offsite`. Database
+  tools receive credentials through a Unix file descriptor. Archive reading is portable.
+- Added `outboundhttp` for public-only outbound requests and `smtpmail`, `postmark` and
+  `sparkpost` for single-recipient submissions with a durable callback.
+- `mailgun` and `sendgrid` accept reply addresses, list and threading headers, inline
+  images and files. `awsses.Client.SendMessage` supports the same fields alongside
+  the existing SDK-based `Send` method.
+
 - `dbmigrate` uses a dedicated PostgreSQL session with context-aware setup, migrations and version
   checks. Lock contention and failed setup release the pool connection. `dbpg` bounds the full
   startup retry window, including each ping and backoff.

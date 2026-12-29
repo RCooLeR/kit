@@ -125,7 +125,7 @@ func (b *boundary) Do(req *http.Request) (*http.Response, error) {
 // provider and transport errors are deliberately not exposed. After before
 // succeeds, uncertain failures are Unknown and must not be blindly retried.
 func (c *Client) Send(ctx context.Context, input *sesv2.SendEmailInput, before func(context.Context) error) (Result, error) {
-	if input == nil || before == nil {
+	if ctx == nil || input == nil || before == nil {
 		return Result{State: NotSubmitted}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.options.Timeout)

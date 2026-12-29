@@ -30,6 +30,10 @@ Three rules shape the module:
 | `httpserver` | Server with all four timeouts, graceful shutdown, liveness and readiness handlers | standard library |
 | [`imagevariant`](imagevariant/README.md) | Bounded, metadata-free JPEG contain variants from exact source bytes, with explicit input/pixel/output limits | x/image/draw |
 | [`httpclient`](httpclient/README.md) | Bounded outbound HTTP with caller-supplied destination and redirect policy, redacted errors and no retry loop | standard library |
+| `outboundhttp` | Preflight URL checks, public-address checks at connect time, no proxies or redirects, sanitized failures | standard library |
+| [`smtpmail`](smtpmail/README.md) | One SMTP relay submission with verified STARTTLS or implicit TLS and a durable DATA boundary | standard library |
+| [`postmark`](postmark/README.md) | One Postmark message with an explicit message stream and validated receipt | standard library |
+| [`sparkpost`](sparkpost/README.md) | One SparkPost transmission to a fixed US or EU endpoint with tracking disabled | standard library |
 | [`awsses`](awsses/README.md) | One bounded Amazon SES v2 submission with a durable send boundary | AWS SDK for Go v2 |
 | [`mailgun`](mailgun/README.md) | One bounded Mailgun submission with a durable send boundary | standard library |
 | [`directmail`](directmail/README.md) | Bounded direct-to-MX SMTP with public DNS/IP restrictions, required verified STARTTLS and a durable submission boundary | standard library |
@@ -52,6 +56,13 @@ Three rules shape the module:
 | `promx` | Private registry, `/metrics` handler, build-info gauge with the caller's name | client_golang |
 | `dbpg` | pgx pool with a startup ping and an optional wait for a database that is still starting; password into a DSN | pgx |
 | `dbmigrate` | golang-migrate over an embedded file system: `Up`, `Down`, `Check` | golang-migrate, pgx |
+| `sqlengine` | SQL dialects, statement splitting, session locks and transaction conflict handling for PostgreSQL, MySQL and MariaDB | standard library |
+| `sqlmigrate` | Numbered SQL migrations with checksums, locking and statement-level recovery on MySQL and MariaDB | `sqlengine` |
+| `s3` | Signed S3 requests, bounded pagination and resumable multipart uploads | standard library |
+| `s3/s3test` | An in-memory S3 test server | standard library |
+| `backup` | Streamed database and file archives with integrity checks, Unix dump and restore tools | `sqlengine`, pgx, go-sql-driver/mysql |
+| `backup/backuptest` | Shell fixtures for database dump and restore tests | `sqlengine` |
+| `backup/offsite` | Send and fetch verified archives through a second directory or S3-compatible bucket | `backup`, `s3` |
 | `testpg` | A fresh schema per test in a disposable database | pgx |
 
 A service stamps its version into the kit's package, so it needs no build-information package of

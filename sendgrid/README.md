@@ -9,3 +9,15 @@ HTTP 202 records acceptance, not inbox delivery. A single printable, nonempty X-
 429 is throttled, explicit request or authentication errors are rejected, and a lost response or unrecognized status after the boundary is unknown. Unknown sends require reconciliation before another attempt. The fixed hostname does not constrain DNS or the deployment's dialer. Response header limits belong to the configured HTTP transport. Configure network policy and key rotation on the host.
 
 See SendGrid's [Mail Send API](https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send), [response status definitions](https://www.twilio.com/docs/sendgrid/api-reference/how-to-use-the-sendgrid-v3-api/responses), [X-Message-ID](https://www.twilio.com/docs/sendgrid/glossary/x-message-id) and [SendGrid message ID](https://www.twilio.com/docs/sendgrid/glossary/message-id).
+
+## Message fields
+
+Use `ReplyTo` for one mailbox. `Headers` accepts `List-Unsubscribe`, `List-Unsubscribe-Post`,
+`Message-ID`, `In-Reply-To` and `References`. Each may appear once. A `Reply-To` header
+can supply the reply address when `ReplyTo` is empty. Header injection and duplicate
+names fail before the callback.
+
+Supply up to 16 files in total. Each `InlineAsset` needs a unique bare `CID`, an image
+`ContentType` and `Data`. Reference it in HTML as `cid:logo` for a CID of `logo`. The
+optional `Name` defaults to the CID. Each `Attachment` has a `Name` and `Data`, with
+`ContentType` defaulting to `application/octet-stream`.

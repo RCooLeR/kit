@@ -6,18 +6,19 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"mime"
 	"mime/multipart"
 	"net/http"
-	"net/mail"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/RCooLeR/kit/httpclient"
+	"github.com/RCooLeR/kit/internal/mailmessage"
 )
 
-const maxRequest = 2 << 20
+const maxRequest = mailmessage.MaxBytes
 const maxResponse = 16 << 10
 
 // State describes the evidence available for one submission.
@@ -48,18 +49,17 @@ type Options struct {
 	Transport http.RoundTripper
 }
 
-// Attachment is a caller-owned file, included as an ordinary attachment.
-type Attachment struct {
-	Name string
-	Data []byte
-}
+// Header carries a list-unsubscribe or threading header.
+type Header = mailmessage.Header
 
-// Message describes a single-recipient message. The caller must bound input
-// before constructing it; the adapter additionally caps serialized requests.
-type Message struct {
-	From, To, Subject, Text, HTML string
-	Attachments                   []Attachment
-}
+// InlineAsset is an embedded image referenced as cid:CID in the HTML body.
+type InlineAsset = mailmessage.InlineAsset
+
+// Attachment is a file sent separately from the body.
+type Attachment = mailmessage.Attachment
+
+// Message contains a single sender and recipient, text and/or HTML, and optional files.
+type Message mailmessage.Message
 
 // Client holds the immutable Mailgun connection settings.
 type Client struct {
@@ -98,40 +98,10 @@ func domain(value string) bool {
 	return true
 }
 
-func encode(m Message) ([]byte, string, bool) {
-	if len(m.From) == 0 || len(m.From) > 320 || len(m.To) == 0 || len(m.To) > 320 || len(m.Subject) > 998 ||
-		len(m.Text)+len(m.HTML) > maxRequest || len(m.Attachments) > 16 ||
-		!utf8.ValidString(m.From+m.To+m.Subject+m.Text+m.HTML) {
+func encode(input Message) ([]byte, string, bool) {
+	m, ok := mailmessage.Message(input).Prepare(false)
+	if !ok {
 		return nil, "", false
-	}
-	for _, field := range []string{m.From, m.To, m.Subject} {
-		for _, c := range field {
-			if c < 0x20 || c == 0x7f {
-				return nil, "", false
-			}
-		}
-	}
-	if _, err := mail.ParseAddress(m.From); err != nil {
-		return nil, "", false
-	}
-	if _, err := mail.ParseAddress(m.To); err != nil {
-		return nil, "", false
-	}
-	if m.Text == "" && m.HTML == "" {
-		return nil, "", false
-	}
-	size := len(m.From) + len(m.To) + len(m.Subject) + len(m.Text) + len(m.HTML)
-	for _, a := range m.Attachments {
-		if len(a.Name) == 0 || len(a.Name) > 128 || !utf8.ValidString(a.Name) || strings.ContainsAny(a.Name, "/\\\r\n\x00") ||
-			len(a.Data) > maxRequest-size {
-			return nil, "", false
-		}
-		for _, c := range a.Name {
-			if c < 0x20 || c == 0x7f {
-				return nil, "", false
-			}
-		}
-		size += len(a.Data)
 	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -143,12 +113,35 @@ func encode(m Message) ([]byte, string, bool) {
 			return nil, "", false
 		}
 	}
-	for _, a := range m.Attachments {
-		part, err := writer.CreateFormFile("attachment", a.Name)
-		if err != nil {
+	if m.ReplyTo != "" {
+		if err := writer.WriteField("h:Reply-To", m.ReplyTo); err != nil {
 			return nil, "", false
 		}
-		if _, err = part.Write(a.Data); err != nil {
+	}
+	for _, h := range m.Headers {
+		if err := writer.WriteField("h:"+h.Name, h.Value); err != nil {
+			return nil, "", false
+		}
+	}
+	writeFile := func(field, name, media string, data []byte) bool {
+		header := textproto.MIMEHeader{}
+		header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": field, "filename": name}))
+		header.Set("Content-Type", media)
+		p, err := writer.CreatePart(header)
+		if err != nil {
+			return false
+		}
+		_, err = p.Write(data)
+		return err == nil
+	}
+	for _, a := range m.InlineImages {
+		// Mailgun resolves cid: references by the inline part's file name.
+		if !writeFile("inline", a.CID, a.ContentType, a.Data) {
+			return nil, "", false
+		}
+	}
+	for _, a := range m.Attachments {
+		if !writeFile("attachment", a.Name, a.ContentType, a.Data) {
 			return nil, "", false
 		}
 	}
