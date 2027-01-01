@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"net/textproto"
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,6 +51,7 @@ func TestSMTPAuthenticatedTLS(t *testing.T) {
 		cert                    *tls.Certificate
 	}{
 		{"STARTTLS", "starttls", "accepted", "smtp_250", &valid},
+		{"XOAUTH2", "implicit", "accepted", "smtp_250", &valid},
 		{"implicit", "implicit", "accepted", "smtp_250", &valid},
 		{"STARTTLS hostname mismatch", "starttls", "rejected", "smtp_certificate", &mismatch},
 		{"implicit hostname mismatch", "implicit", "rejected", "smtp_certificate", &mismatch},
@@ -62,15 +64,28 @@ func TestSMTPAuthenticatedTLS(t *testing.T) {
 			}
 			defer listener.Close()
 			_ = listener.SetDeadline(time.Now().Add(5 * time.Second))
-			client, err := New(Options{Address: listener.Addr().String(), Mode: tc.mode, RootCAs: roots,
-				Username: "fixture", Password: "synthetic-password", Timeout: 5 * time.Second})
+			options := Options{Address: listener.Addr().String(), Mode: tc.mode, RootCAs: roots,
+				Username: "fixture", Password: "synthetic-password", Timeout: 5 * time.Second}
+			oauth := tc.name == "XOAUTH2"
+			if oauth {
+				options.AuthMode = "xoauth2"
+				options.Password = ""
+				options.BearerToken = "fixture"
+			}
+			client, err := New(options)
 			if err != nil {
 				t.Fatal(err)
 			}
 			done := make(chan error, 1)
-			go func() { done <- serveTLSFixture(listener, tc.mode, tc.cert, tc.state == "accepted") }()
+			go func() { done <- serveTLSFixture(listener, tc.mode, tc.cert, tc.state == "accepted", oauth) }()
 			calls := 0
-			got, err := client.Send(t.Context(), Message{From: "sender@example.test", To: "recipient@example.test", Subject: "Test", Text: "message"},
+			message := Message{From: "sender@example.test", To: "recipient@example.test", Subject: "Test", Text: "message"}
+			if oauth {
+				message.FromName = "Сервіс"
+				message.Cc = []string{"copy@example.test"}
+				message.Headers = []Header{{Name: "auto-submitted", Value: "auto-replied"}}
+			}
+			got, err := client.Send(t.Context(), message,
 				func(context.Context) error { calls++; return nil })
 			if err != nil || string(got.State) != tc.state || got.Code != tc.code || (calls == 1) != (got.State == Accepted) {
 				t.Fatalf("result %+v, calls %d, err %v", got, calls, err)
@@ -91,7 +106,7 @@ func tlsFixtureKey(t *testing.T) *ecdsa.PrivateKey {
 	return key
 }
 
-func serveTLSFixture(listener *net.TCPListener, mode string, cert *tls.Certificate, accept bool) error {
+func serveTLSFixture(listener *net.TCPListener, mode string, cert *tls.Certificate, accept, oauth bool) error {
 	conn, err := listener.Accept()
 	if err != nil {
 		return err
@@ -151,13 +166,31 @@ func serveTLSFixture(listener *net.TCPListener, mode string, cert *tls.Certifica
 		}
 	}
 	auth := "AUTH PLAIN " + base64.StdEncoding.EncodeToString([]byte("\x00fixture\x00synthetic-password"))
-	if err := reply(smtp, step{"EHLO localhost", "250-fixture\r\n250 AUTH PLAIN"}, step{auth, "235 Authenticated"},
-		step{"MAIL FROM:<sender@example.test>", "250 OK"}, step{"RCPT TO:<recipient@example.test>", "250 OK"},
-		step{"DATA", "354 Send data"}); err != nil {
+	if oauth {
+		auth = "AUTH XOAUTH2 " + base64.StdEncoding.EncodeToString([]byte("user=fixture\x01auth=Bearer fixture\x01\x01"))
+	}
+	if err := reply(smtp, step{"EHLO localhost", "250-fixture\r\n250 AUTH PLAIN XOAUTH2"}, step{auth, "235 Authenticated"},
+		step{"MAIL FROM:<sender@example.test>", "250 OK"}, step{"RCPT TO:<recipient@example.test>", "250 OK"}); err != nil {
 		return err
 	}
-	if _, err := smtp.ReadDotBytes(); err != nil {
+	if oauth {
+		if err := reply(smtp, step{"RCPT TO:<copy@example.test>", "250 OK"}); err != nil {
+			return err
+		}
+	}
+	if err := reply(smtp, step{"DATA", "354 Send data"}); err != nil {
 		return err
+	}
+	raw, err := smtp.ReadDotBytes()
+	if err != nil {
+		return err
+	}
+	if oauth {
+		for _, v := range []string{"Cc: copy@example.test", "From: =?utf-8?q?", "Auto-Submitted: auto-replied"} {
+			if !strings.Contains(string(raw), v) {
+				return errors.New("missing SMTP header")
+			}
+		}
 	}
 	return smtp.PrintfLine("250 Queued")
 }

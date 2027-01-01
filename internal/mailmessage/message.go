@@ -30,9 +30,11 @@ type Attachment struct {
 	ContentType string
 }
 
-// Message has exactly one sender and recipient. Callers bound allocations before passing it.
+// Message has one primary recipient. Only SMTP supports Cc and FromName.
 type Message struct {
 	From, To, Subject, Text, HTML string
+	FromName                      string
+	Cc                            []string
 	Attachments                   []Attachment
 	ReplyTo                       string
 	Headers                       []Header
@@ -59,15 +61,39 @@ func Address(s string, bare bool) bool {
 }
 
 var names = map[string]string{
-	"message-id": "Message-ID", "in-reply-to": "In-Reply-To", "references": "References",
+	"auto-submitted": "Auto-Submitted", "message-id": "Message-ID", "in-reply-to": "In-Reply-To", "references": "References",
 	"list-unsubscribe": "List-Unsubscribe", "list-unsubscribe-post": "List-Unsubscribe-Post", "reply-to": "Reply-To",
 }
 
 // Prepare validates the message and normalizes optional fields without modifying caller-owned data.
 // Reply-To may be supplied in Headers or ReplyTo, never both.
 func (m Message) Prepare(bare bool) (Message, bool) {
+	if m.FromName != "" || len(m.Cc) != 0 {
+		return Message{}, false
+	}
+	return m.prepare(bare, MaxBytes)
+}
+
+// PrepareSMTP validates the visible sender and the complete recipient list.
+func (m Message) PrepareSMTP(limit int) (Message, bool) {
+	if len(m.Cc) > 20 || (m.FromName != "" && !OneLine(m.FromName, 128)) {
+		return Message{}, false
+	}
+	seen := map[string]bool{strings.ToLower(m.To): true}
+	for _, v := range m.Cc {
+		key := strings.ToLower(v)
+		if !Address(v, true) || seen[key] {
+			return Message{}, false
+		}
+		seen[key] = true
+	}
+	m.Cc = append([]string(nil), m.Cc...)
+	return m.prepare(true, limit)
+}
+
+func (m Message) prepare(bare bool, limit int) (Message, bool) {
 	if !Address(m.From, bare) || !Address(m.To, bare) || (m.Subject != "" && !OneLine(m.Subject, 998)) ||
-		len(m.Text)+len(m.HTML) > MaxBytes || (m.Text == "" && m.HTML == "") || !utf8.ValidString(m.Text) || !utf8.ValidString(m.HTML) ||
+		len(m.Text)+len(m.HTML) > limit || (m.Text == "" && m.HTML == "") || !utf8.ValidString(m.Text) || !utf8.ValidString(m.HTML) ||
 		len(m.Headers) > len(names) || len(m.Attachments)+len(m.InlineImages) > 16 {
 		return Message{}, false
 	}
@@ -80,6 +106,9 @@ func (m Message) Prepare(bare bool) (Message, bool) {
 		}
 		name := names[strings.ToLower(h.Name)]
 		if name == "" || seen[name] || !OneLine(h.Value, 996-len(name)) || strings.TrimSpace(h.Value) == "" {
+			return Message{}, false
+		}
+		if name == "Auto-Submitted" && h.Value != "no" && h.Value != "auto-generated" && h.Value != "auto-replied" {
 			return Message{}, false
 		}
 		seen[name] = true
@@ -95,7 +124,7 @@ func (m Message) Prepare(bare bool) (Message, bool) {
 	if m.ReplyTo != "" && !Address(m.ReplyTo, bare) {
 		return Message{}, false
 	}
-	return m.files()
+	return m.files(limit)
 }
 
 var contentID = regexp.MustCompile("^[A-Za-z0-9_+-][A-Za-z0-9_+.@-]{0,127}$")
@@ -109,8 +138,11 @@ func validFile(name, media string) bool {
 	return err == nil && kind == strings.ToLower(media) && !strings.ContainsAny(media, ";*")
 }
 
-func (m Message) files() (Message, bool) {
-	left := MaxBytes - len(m.From) - len(m.To) - len(m.ReplyTo) - len(m.Subject) - len(m.Text) - len(m.HTML)
+func (m Message) files(limit int) (Message, bool) {
+	left := limit - len(m.FromName) - len(m.From) - len(m.To) - len(m.ReplyTo) - len(m.Subject) - len(m.Text) - len(m.HTML)
+	for _, addr := range m.Cc {
+		left -= len(addr)
+	}
 	for _, h := range m.Headers {
 		left -= len(h.Name) + len(h.Value)
 	}

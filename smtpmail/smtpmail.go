@@ -27,7 +27,7 @@ type InlineAsset = mailmessage.InlineAsset
 // Attachment is a file sent separately from the body.
 type Attachment = mailmessage.Attachment
 
-// Message contains a single sender and recipient, text and/or HTML, and optional files.
+// Message contains a sender, one primary recipient and optional copies, text and/or HTML, and optional files.
 type Message = mailmessage.Message
 
 // State distinguishes confirmed acceptance and refusal from uncertain submission.
@@ -53,6 +53,8 @@ type Result struct {
 // a literal local test sink, without authentication.
 type Options struct {
 	Address, Mode, Username, Password string
+	AuthMode, BearerToken             string
+	MaxBytes                          int
 	AllowLocalPlaintext               bool
 	FromAddress                       string
 	MatchReturnPath                   bool
@@ -77,10 +79,25 @@ func New(config Options) (*Client, error) {
 		(config.MatchReturnPath && config.FromAddress == "") {
 		return nil, errors.New("configure a valid SMTP sender override for the connection")
 	}
-	if (config.Username == "") != (config.Password == "") ||
-		(config.Username != "" && !mailmessage.OneLine(config.Username, 254)) ||
-		(config.Password != "" && !mailmessage.OneLine(config.Password, 1024)) {
-		return nil, errors.New("SMTP authentication requires a username and password")
+	if config.MaxBytes == 0 {
+		config.MaxBytes = mailmessage.MaxBytes
+	}
+	if config.MaxBytes < 1 || config.MaxBytes > 16<<20 {
+		return nil, errors.New("invalid SMTP message limit")
+	}
+	switch config.AuthMode {
+	case "xoauth2":
+		if !mailmessage.OneLine(config.Username, 254) || !mailmessage.Printable(config.BearerToken, 8192) || config.Password != "" {
+			return nil, errors.New("SMTP XOAUTH2 requires a username and bearer token")
+		}
+	case "", "plain":
+		if config.BearerToken != "" || (config.Username == "") != (config.Password == "") ||
+			(config.Username != "" && !mailmessage.OneLine(config.Username, 254)) ||
+			(config.Password != "" && !mailmessage.OneLine(config.Password, 1024)) {
+			return nil, errors.New("SMTP authentication requires a username and password")
+		}
+	default:
+		return nil, errors.New("unknown SMTP authentication mode")
 	}
 	switch config.Mode {
 	case "starttls", "implicit":
@@ -117,7 +134,7 @@ func (s *Client) Send(ctx context.Context, m Message, beforeSubmit func(context.
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.config.Timeout)
 	defer cancel()
-	m, ok := m.Prepare(true)
+	m, ok := m.PrepareSMTP(s.config.MaxBytes)
 	if !ok || m.Subject == "" {
 		return Result{State: NotSubmitted, Code: "invalid_message"}, nil
 	}
@@ -128,7 +145,7 @@ func (s *Client) Send(ctx context.Context, m Message, beforeSubmit func(context.
 			envelopeFrom = m.From
 		}
 	}
-	raw, ok := m.MIME()
+	raw, ok := m.MIMEWithLimit(s.config.MaxBytes)
 	if !ok {
 		return Result{State: NotSubmitted, Code: "invalid_message"}, nil
 	}
@@ -153,6 +170,11 @@ func (s *Client) Send(ctx context.Context, m Message, beforeSubmit func(context.
 	}
 	if err = client.Rcpt(m.To); err != nil {
 		return smtpFailure(err, "smtp_recipient", false), nil
+	}
+	for _, cc := range m.Cc {
+		if err = client.Rcpt(cc); err != nil {
+			return smtpFailure(err, "smtp_recipient", false), nil
+		}
 	}
 	data, err := client.Data()
 	if err != nil {
@@ -196,7 +218,11 @@ func (s *Client) connect(ctx context.Context, conn net.Conn) (*smtp.Client, Resu
 		if _, active := client.TLSConnectionState(); !active {
 			return nil, Result{State: Rejected, Code: "smtp_tls_required"}
 		}
-		if err = client.Auth(smtp.PlainAuth("", s.config.Username, s.config.Password, s.host)); err != nil {
+		auth := smtp.PlainAuth("", s.config.Username, s.config.Password, s.host)
+		if s.config.AuthMode == "xoauth2" {
+			auth = &xoauth2Auth{s.host, s.config.Username, s.config.BearerToken}
+		}
+		if err = client.Auth(auth); err != nil {
 			return nil, smtpFailure(err, "smtp_auth", false)
 		}
 	}

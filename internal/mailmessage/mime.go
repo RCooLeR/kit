@@ -8,7 +8,9 @@ import (
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
+	"net/mail"
 	"net/textproto"
+	"strings"
 	"time"
 )
 
@@ -21,6 +23,11 @@ type part struct {
 // mixed container holds ordinary attachments, related holds the inline images,
 // and alternative lets the reader choose between plain text and HTML.
 func (m Message) MIME() ([]byte, bool) {
+	return m.MIMEWithLimit(MaxBytes)
+}
+
+// MIMEWithLimit checks the encoded size, including transfer encoding and headers.
+func (m Message) MIMEWithLimit(limit int) ([]byte, bool) {
 	var bodies []part
 	for _, item := range []struct{ kind, text string }{{"text/plain", m.Text}, {"text/html", m.HTML}} {
 		if item.text == "" {
@@ -36,7 +43,7 @@ func (m Message) MIME() ([]byte, bool) {
 		h.Set("Content-Transfer-Encoding", "quoted-printable")
 		bodies = append(bodies, part{h, buf.Bytes()})
 	}
-	body, ok := join("alternative", bodies)
+	body, ok := join(limit, "alternative", bodies)
 	if !ok {
 		return nil, false
 	}
@@ -44,7 +51,7 @@ func (m Message) MIME() ([]byte, bool) {
 	for _, a := range m.InlineImages {
 		related = append(related, filePart(a.Name, a.ContentType, a.CID, a.Data))
 	}
-	body, ok = join("related", related)
+	body, ok = join(limit, "related", related)
 	if !ok {
 		return nil, false
 	}
@@ -52,12 +59,20 @@ func (m Message) MIME() ([]byte, bool) {
 	for _, a := range m.Attachments {
 		mixed = append(mixed, filePart(a.Name, a.ContentType, "", a.Data))
 	}
-	body, ok = join("mixed", mixed)
+	body, ok = join(limit, "mixed", mixed)
 	if !ok {
 		return nil, false
 	}
 	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "From: %s\r\nTo: %s\r\nDate: %s\r\nSubject: %s\r\n", m.From, m.To, time.Now().UTC().Format(time.RFC1123Z),
+	from := m.From
+	if m.FromName != "" {
+		from = (&mail.Address{Name: m.FromName, Address: m.From}).String()
+	}
+	fmt.Fprintf(&buf, "From: %s\r\nTo: %s\r\n", from, m.To)
+	if len(m.Cc) > 0 {
+		fmt.Fprintf(&buf, "Cc: %s\r\n", strings.Join(m.Cc, ",\r\n "))
+	}
+	fmt.Fprintf(&buf, "Date: %s\r\nSubject: %s\r\n", time.Now().UTC().Format(time.RFC1123Z),
 		mime.QEncoding.Encode("UTF-8", m.Subject))
 	if m.ReplyTo != "" {
 		fmt.Fprintf(&buf, "Reply-To: %s\r\n", m.ReplyTo)
@@ -76,7 +91,7 @@ func (m Message) MIME() ([]byte, bool) {
 	if !bytes.HasSuffix(buf.Bytes(), []byte("\r\n")) {
 		buf.WriteString("\r\n")
 	}
-	if buf.Len() > MaxBytes {
+	if buf.Len() > limit {
 		return nil, false
 	}
 	for line := range bytes.SplitSeq(buf.Bytes(), []byte("\r\n")) {
@@ -110,7 +125,7 @@ func filePart(name, media, cid string, data []byte) part {
 	return part{h, encoded}
 }
 
-func join(kind string, parts []part) (part, bool) {
+func join(limit int, kind string, parts []part) (part, bool) {
 	if len(parts) == 0 {
 		return part{}, false
 	}
@@ -124,11 +139,11 @@ func join(kind string, parts []part) (part, bool) {
 		if err != nil {
 			return part{}, false
 		}
-		if _, err = to.Write(p.body); err != nil || buf.Len() > MaxBytes {
+		if _, err = to.Write(p.body); err != nil || buf.Len() > limit {
 			return part{}, false
 		}
 	}
-	if err := writer.Close(); err != nil || buf.Len() > MaxBytes {
+	if err := writer.Close(); err != nil || buf.Len() > limit {
 		return part{}, false
 	}
 	h := textproto.MIMEHeader{}
