@@ -5,6 +5,8 @@ may change interfaces; such changes are listed here.
 
 ## Unreleased
 
+- Added optional `SideFiles` to `backup/offsite` for small checkpoints in an existing folder or bucket. Archive rotation leaves these files alone.
+
 - SMTP supports TLS-only XOAUTH2, visible sender names, copies, `Auto-Submitted` and an optional message limit up to 16 MiB.
 
 - Added `sqlengine` and `sqlmigrate` for PostgreSQL, MySQL and MariaDB. The existing

@@ -62,7 +62,7 @@ Three rules shape the module:
 | `s3/s3test` | An in-memory S3 test server | standard library |
 | `backup` | Streamed database and file archives with integrity checks, Unix dump and restore tools | `sqlengine`, pgx, go-sql-driver/mysql |
 | `backup/backuptest` | Shell fixtures for database dump and restore tests | `sqlengine` |
-| `backup/offsite` | Send and fetch verified archives through a second directory or S3-compatible bucket | `backup`, `s3` |
+| `backup/offsite` | Send and fetch verified archives and bounded checkpoint files in a second directory or S3-compatible bucket | `backup`, `s3` |
 | `testpg` | A fresh schema per test in a disposable database | pgx |
 
 A service stamps its version into the kit's package, so it needs no build-information package of
